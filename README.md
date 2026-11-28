@@ -12,9 +12,9 @@ It runs entirely on free tiers.
 
 | | |
 |---|---|
-| **Live demo** | _LIVE_DEMO_URL_ (the free database sleeps when idle: the first request after a quiet spell takes a few seconds) |
+| **Live demo** | <https://grounded-support-agent-self.vercel.app> (the free database sleeps when idle: the first request after a quiet spell takes a few seconds) |
 | **Walkthrough (Loom)** | _LOOM_URL_ |
-| **API** | _API_URL_ (`/docs` for OpenAPI, `/readyz`) |
+| **API** | <https://support-agent-api-gamma.vercel.app> ([`/docs`](https://support-agent-api-gamma.vercel.app/docs) for OpenAPI, [`/readyz`](https://support-agent-api-gamma.vercel.app/readyz)) |
 
 ## Try it in a minute
 
@@ -497,14 +497,17 @@ Step-by-step setup is in [docs/deploy.md](docs/deploy.md).
   * a real two-turn conversation (model, embeddings, pgvector, judge, citations);
   * voice config and the observability summary.
 
-**Rehearsed before deploying.** The API was run the way Vercel runs it, against the real Neon
-database:
+**Measured live** (`deploy-smoke`, 9/9 checks): a brand-new deployment answered `/healthz` after
+8 s, and a grounded refund answer with citations took 1.4 s end to end (first token 1.0 s). The
+build bundles 307 MB, within the 500 MB limit for Python functions.
 
-* Linux, the project mounted read-only with only `/tmp` writable, started from `app.py`.
-* The bundled model loaded in 2.3 s, and `deploy-smoke` passed 7/7, including a grounded two-turn
-  conversation.
-* Run again without the bundled model, the API fell back to downloading it into `/tmp` and served
-  searches.
+**Rehearsed first, and what the rehearsal missed.** Before deploying, the API was run the way
+Vercel runs it: Linux, the project mounted read-only with only `/tmp` writable, started from
+`app.py`, against the real Neon database. `deploy-smoke` passed, and so did the fallback that
+downloads the model into `/tmp`. The first live deploy still failed: every policy search crashed
+and the agent escalated instead of answering, as designed. fastembed creates its cache directory
+even when it loads a bundled model, and the rehearsal's mount happened to contain one. `app.py`
+now always points that cache at `/tmp`.
 
 **The Docker image** (`apps/api/Dockerfile`, built by CI on every push) is the same API as a
 long-running server, for any container host. Its `serve` entrypoint migrates, indexes and seeds

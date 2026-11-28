@@ -126,6 +126,36 @@ which Vercel provides.
 | API logs show `embedder_ready … source: /tmp/fastembed` | The build didn't bundle the model, so each cold start downloads it (slower, but it works). Check the build log for the `vercel build:` line |
 | A push redeployed both projects | Each project builds every push by default. Optional: **Settings → Build and Deployment → Ignored Build Step** to skip builds when its root directory is unchanged |
 
+## Doing it with the Vercel CLI instead
+
+The live demo was set up this way (`npm i -g vercel`, `vercel login`):
+
+```bash
+cd apps/api
+vercel project create support-agent-api
+vercel link --yes --project support-agent-api
+vercel project update support-agent-api --framework fastapi   # a CLI-created project has no preset
+printf '%s' "$VALUE" | vercel env add DATABASE_URL production   # likewise for each variable
+vercel deploy --prod
+
+cd ../..                                                         # web: upload the whole workspace
+vercel project update <web-project> --root-directory apps/web --framework nextjs   --source-files-outside-root-directory --node-version 24.x
+vercel link --yes --project <web-project>
+vercel deploy --prod
+```
+
+* Without the FastAPI preset, the build finishes in under a second and every route returns
+  `NOT_FOUND`.
+* `vercel link` adds `.vercel` and `.env*` to `.gitignore` and creates `.env.local`. The repo
+  already ignores both. Revert the `.gitignore` edit: its `.env*` line would stop git tracking
+  `.env.example`.
+* On the Hobby plan, a project connected to a Git repository only builds commits authored by the
+  account owner. A CLI deploy of someone else's commit fails with *"The commit author doesn't
+  have access to this team"*. Deploy from the owner's commits, or `vercel git disconnect` and
+  deploy with the CLI.
+* Environment changes apply from the next deployment: run `vercel deploy --prod` again after
+  `vercel env add`.
+
 ## Alternative: the Docker image on Render
 
 [`render.yaml`](../render.yaml) deploys the same API as a long-running container on Render's free

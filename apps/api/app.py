@@ -20,8 +20,9 @@ sys.path.insert(0, str(ROOT / "src"))
 _bundled = ROOT / "model_cache"
 if any(_bundled.glob("*.onnx")):
     os.environ.setdefault("EMBEDDING_MODEL_PATH", str(_bundled))
-else:
-    os.environ.setdefault("EMBEDDING_CACHE_DIR", "/tmp/fastembed")  # noqa: S108
+# Writable even when the bundled model is used: fastembed creates its cache directory on every
+# load, and the deployment itself is read-only.
+os.environ.setdefault("EMBEDDING_CACHE_DIR", "/tmp/fastembed")  # noqa: S108
 os.environ.setdefault("HF_HOME", "/tmp/huggingface")  # noqa: S108 - home is read-only
 
 from support_agent.main import app  # noqa: E402

@@ -1,0 +1,14 @@
+# CLI deploys of the web project upload the repo root (npm workspaces; Root Directory apps/web).
+# Everything here is local-only and gitignored.
+**/node_modules/
+**/.next/
+**/.venv/
+**/__pycache__/
+**/.mypy_cache/
+**/.pytest_cache/
+**/.ruff_cache/
+apps/api/.cache/
+apps/api/model_cache/
+e2e/.artifacts/
+e2e/playwright-report/
+e2e/test-results/
