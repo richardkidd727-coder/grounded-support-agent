@@ -22,6 +22,8 @@ htmlcov/
 # models / caches
 .cache/
 fastembed_cache/
+apps/api/model_cache/
+.vercel/
 
 # os / editors
 .DS_Store

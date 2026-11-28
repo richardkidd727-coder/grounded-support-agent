@@ -25,10 +25,15 @@ eval-retrieval = "support_agent.cli.eval_retrieval:main"
 seed = "support_agent.cli.seed:main"
 agent-chat = "support_agent.cli.chat:main"
 serve = "support_agent.cli.serve:main"
+db-prepare = "support_agent.cli.serve:prepare_main"
 e2e-server = "support_agent.cli.e2e_server:main"
 eval-adversarial = "support_agent.cli.eval_adversarial:main"
 load-smoke = "support_agent.cli.load_smoke:main"
 deploy-smoke = "support_agent.cli.deploy_smoke:main"
+
+# Vercel deploys the API from app.py; its build step bundles the embedding model (see app.py).
+[tool.vercel.scripts]
+build = "python scripts/vercel_build.py"
 
 [build-system]
 requires = ["hatchling"]

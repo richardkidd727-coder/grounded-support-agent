@@ -1,6 +1,6 @@
 """Post-deploy check: is the live demo actually working, end to end?
 
-    uv run deploy-smoke --api https://<api>.onrender.com --web https://<web>.vercel.app
+    uv run deploy-smoke --api https://<api>.vercel.app --web https://<web>.vercel.app
 
 Wakes a sleeping free-tier API (reporting the cold start), then checks:
 
@@ -60,7 +60,7 @@ class Smoke:
 
     def wake(self) -> tuple[bool, str]:
         started = time.perf_counter()
-        deadline = started + 180  # Render's free tier: "about one minute" to spin up
+        deadline = started + 180  # a sleeping container host can take a minute or more to wake
         last = ""
         while time.perf_counter() < deadline:
             try:
@@ -229,7 +229,7 @@ def _origin(url: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--api", required=True, help="API base URL, e.g. https://x.onrender.com")
+    parser.add_argument("--api", required=True, help="API base URL, e.g. https://x.vercel.app")
     parser.add_argument("--web", help="web app URL, e.g. https://x.vercel.app")
     parser.add_argument("--skip-llm", action="store_true", help="don't spend model quota")
     args = parser.parse_args()

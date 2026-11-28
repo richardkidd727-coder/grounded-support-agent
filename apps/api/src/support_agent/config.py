@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     embedding_dim: int = 384  # must match the vector(384) column in the migration
     embedding_query_instruction: str = "Represent this sentence for searching relevant passages: "
     embedding_cache_dir: Path = API_ROOT / ".cache" / "fastembed"
+    # A plain folder with the model files, loaded as-is (no hub cache, no network). Set by the
+    # Vercel entrypoint (app.py) to the copy its build step bundles; unset everywhere else.
+    embedding_model_path: Path | None = None
     knowledge_base_dir: Path = API_ROOT / "knowledge_base"
     chunk_max_tokens: int = 350
     chunk_overlap_tokens: int = 60
@@ -86,7 +89,7 @@ class Settings(BaseSettings):
     voice_requests_per_minute: int = 120  # transcriptions (incl. live captions) + speech
     session_max_turns: int = 200
     session_max_audio_s: float = 1800  # processed audio per session (captions re-send audio)
-    # Proxies in front of the API that append to X-Forwarded-For (Render: 1). 0 = use the socket
+    # Proxies in front of the API that set X-Forwarded-For (Vercel, Render: 1). 0 = use the socket
     # peer (local dev, tests). See protection.client_ip.
     trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
     chaos_enabled: bool = False

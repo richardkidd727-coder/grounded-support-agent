@@ -82,7 +82,8 @@ def test_new_conversations_are_rate_limited_per_ip(make_client: Any) -> None:
 
 
 def test_a_forged_forwarded_for_does_not_dodge_the_ip_limit(make_client: Any) -> None:
-    # Behind one proxy (Render): the proxy appends the real client; anything left of it is forged.
+    # Behind one proxy (Vercel, Render) the proxy writes the real client last; anything left of it
+    # is forged.
     client = make_client(ip_sessions_per_minute=2, trusted_proxy_hops=1, demo_mode=True)
     codes = [
         client.post(

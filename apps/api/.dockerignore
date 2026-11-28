@@ -7,3 +7,4 @@
 tests
 eval
 .env
+model_cache

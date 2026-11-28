@@ -47,11 +47,13 @@ class FastEmbedEmbedder:
         dim: int,
         *,
         cache_dir: Path | None = None,
+        model_path: Path | None = None,
         query_instruction: str = "",
     ) -> None:
         self._model_name = model_name
         self._dim = dim
         self._cache_dir = cache_dir
+        self._model_path = model_path
         self._query_instruction = query_instruction
         self._model: TextEmbedding | None = None
         self._lock = threading.Lock()
@@ -72,6 +74,7 @@ class FastEmbedEmbedder:
                 self._model = TextEmbedding(
                     model_name=self._model_name,
                     cache_dir=str(self._cache_dir) if self._cache_dir else None,
+                    specific_model_path=str(self._model_path) if self._model_path else None,
                 )
             return self._model
 

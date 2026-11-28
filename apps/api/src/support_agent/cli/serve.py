@@ -1,6 +1,7 @@
 """Production entrypoint: migrate, index the knowledge base, re-seed the demo, then serve.
 
     serve            # what the container runs (scripts/start.sh)
+    db-prepare       # the same setup without serving: for Vercel, which has no boot phase
 
 All in one interpreter on purpose. Measured at Render's free 0.1 CPU, every Python process pays
 10-25s just importing SQLAlchemy/alembic/onnxruntime, so separate `alembic`, `ingest` and `seed`
@@ -37,6 +38,17 @@ def prepare(settings: Settings) -> int:
 
     asyncio.run(ingest(force=False))
     return asyncio.run(seed())
+
+
+def prepare_main() -> None:
+    """`db-prepare`: the boot-time setup on its own, for hosts with no boot phase (Vercel).
+
+    Run it against the deployed database once, after changing the knowledge base, and to reset
+    the demo customers (their refund windows are relative to the day they are seeded).
+    """
+    settings = get_settings()
+    configure_logging(settings.log_level, json=False)
+    print(f"db-prepare: migrated, indexed, seeded {prepare(settings)} demo customers", flush=True)
 
 
 def main() -> None:

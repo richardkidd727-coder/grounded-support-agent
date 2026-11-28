@@ -101,7 +101,11 @@ def create_app(
             started = time.perf_counter()
             try:
                 await asyncio.to_thread(app.state.embedder.warm_up)
-                log.info("embedder_ready", seconds=round(time.perf_counter() - started, 1))
+                log.info(
+                    "embedder_ready",
+                    seconds=round(time.perf_counter() - started, 1),
+                    source=str(settings.embedding_model_path or settings.embedding_cache_dir),
+                )
             except Exception:  # serve anyway: the first search retries the load
                 log.exception("embedder_warm_up_failed")
         log.info(
