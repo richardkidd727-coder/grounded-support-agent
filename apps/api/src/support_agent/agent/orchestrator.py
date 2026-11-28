@@ -21,7 +21,7 @@ import json
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -30,6 +30,7 @@ from support_agent.agent.grounding import GroundingJudge, GroundingVerdict
 from support_agent.agent.output_guard import invented_references
 from support_agent.agent.presentation import completed_action, preview, redact_args, summarize
 from support_agent.agent.prompts import interruption_note, system_prompt
+from support_agent.agent.reply_filter import FirstMessageOnly
 from support_agent.config import Settings
 from support_agent.events.schema import (
     AgentEvent,
@@ -338,14 +339,22 @@ class Agent:
             input_preview={"messages": len(request.messages), "step": step + 1},
         )
         needs_separator = bool("".join(turn.visible).strip())
+        reply = FirstMessageOnly()  # drops extra messages the model appends (see reply_filter)
+
+        async def show(text: str) -> None:
+            nonlocal needs_separator
+            if not text:
+                return
+            if needs_separator:
+                await self._token(turn, "\n\n")
+                needs_separator = False
+            await self._token(turn, text)
+
         result: LlmResult | None = None
         try:
             async for item in self._llm.stream(request, fault=fault):
                 if isinstance(item, TextDelta):
-                    if needs_separator:
-                        await self._token(turn, "\n\n")
-                        needs_separator = False
-                    await self._token(turn, item.text)
+                    await show(reply.feed(item.text))
                 elif isinstance(item, AttemptFailed):
                     err = item.error
                     await turn.emit(
@@ -370,6 +379,7 @@ class Agent:
                     result = item
             if result is None:
                 raise LlmError(LlmErrorKind.UNAVAILABLE, "stream ended without a result")
+            await show(reply.flush())
         except LlmError as exc:
             await turn.emit(
                 StepCompleted,
@@ -382,6 +392,14 @@ class Agent:
             )
             raise
 
+        if reply.cut:
+            log.warning(
+                "extra_messages_dropped",
+                session_id=turn.inp.session_id,
+                kept_chars=len(reply.text),
+                dropped_chars=len(result.text) - len(reply.text),
+            )
+            result = replace(result, text=reply.text)  # history keeps only what was shown
         turn.llm_calls.append(self._usage(result, "agent"))
         tools = [c.name for c in result.tool_calls]
         await turn.emit(
@@ -400,6 +418,7 @@ class Agent:
                 "finish_reason": result.finish_reason,
                 "tool_calls": tools,
                 "latency_ms": result.latency_ms,
+                **({"extra_messages_dropped": True} if reply.cut else {}),
             },
         )
         return result
