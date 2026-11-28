@@ -1,6 +1,12 @@
-# Not needed by the deployed function (keeps the bundle small).
+# Not needed by the deployed function (keeps the bundle and CLI uploads small).
 tests/
 eval/
-.cache/
 Dockerfile
 .dockerignore
+# local-only
+.venv/
+.cache/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+**/__pycache__/
