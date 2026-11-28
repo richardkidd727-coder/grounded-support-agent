@@ -6,7 +6,8 @@ recovery, and a short code and production tour. Timings are targets; the bold li
 
 ## Before you press record
 
-* Open the live URL ~2 minutes early so Render is awake (the header badge reads **Online**).
+* Open the live URL a minute early so the API and database are awake (the header badge reads
+  **Online**).
 * `curl -X POST <api>/api/demo/reset` if you've rehearsed (restores Alice's refundable invoice).
 * Headphones on. Allow the microphone once in a throwaway tab, so the permission prompt doesn't
   appear on camera.
@@ -28,7 +29,7 @@ recovery, and a short code and production tour. Timings are targets; the bold li
 > "This is a customer support agent for a fictional SaaS called Driftwood. It streams its
 > reasoning live, talks by voice, uses tools autonomously, and refuses to guess when its
 > knowledge base doesn't cover a question. Everything runs on free tiers: Groq models, Neon
-> Postgres with pgvector, Render and Vercel."
+> Postgres with pgvector, and Vercel for both the app and the API."
 
 ### 0:20 – 1:20 · The agent loop (the core)
 

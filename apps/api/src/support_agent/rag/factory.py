@@ -15,6 +15,7 @@ def build_embedder(
         settings.embedding_model,
         settings.embedding_dim,
         cache_dir=settings.embedding_cache_dir,
+        model_path=settings.embedding_model_path,
         query_instruction=(
             settings.embedding_query_instruction if query_instruction is None else query_instruction
         ),

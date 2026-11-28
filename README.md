@@ -12,7 +12,7 @@ It runs entirely on free tiers.
 
 | | |
 |---|---|
-| **Live demo** | _LIVE_DEMO_URL_ (the API sleeps when idle: the first load can take ~1 min, shown as *Waking server*) |
+| **Live demo** | _LIVE_DEMO_URL_ (the free database sleeps when idle: the first request after a quiet spell takes a few seconds) |
 | **Walkthrough (Loom)** | _LOOM_URL_ |
 | **API** | _API_URL_ (`/docs` for OpenAPI, `/readyz`) |
 
@@ -42,7 +42,7 @@ flowchart LR
     UI[Chat UI] --- Voice["Voice: AudioWorklet + VAD,<br/>barge-in"]
     UI --- Drawer[Observability drawer]
   end
-  subgraph API["FastAPI on Render (Docker, free)"]
+  subgraph API["FastAPI on Vercel (Python function, free)"]
     Limits[Rate limits, CORS,<br/>security headers] --> Runner[Turn runner<br/>own task per turn]
     Runner --> Orch[Orchestrator<br/>model ⇄ tools loop]
     Orch --> Router[LLM router<br/>fallback + budgets]
@@ -100,7 +100,7 @@ e2e/                Playwright browser suite (scripted models, fake speech)
 infra/db/           Postgres init (pgvector)
 docs/               Deploy walkthrough, demo script
 docker-compose.yml  Local Postgres + pgvector (and an optional prod-like API container)
-render.yaml         Render Blueprint for the API
+render.yaml         Render Blueprint: the API's Docker image on a container host (alternative)
 ```
 
 **One event protocol.** `apps/api/src/support_agent/events/schema.py` defines every event a turn
@@ -117,7 +117,7 @@ voice and the observability drawer all consume it. TypeScript types are generate
 | Voice | Groq Whisper (speech-to-text) + Orpheus TTS, browser speech synthesis as fallback |
 | Embeddings | `fastembed` running locally (`bge-small-en-v1.5`), no key |
 | Database / vectors | Postgres + pgvector (Docker locally, Neon when deployed) |
-| Hosting | Vercel (web) + Render (API, Docker) + Neon (Postgres) |
+| Hosting | Vercel (web, and the API as a Python function) + Neon (Postgres); no card needed |
 
 ## RAG & grounding
 
@@ -306,8 +306,8 @@ state built from the agent's event stream.
 * **Demo controls.** The persona picker (`/api/demo/personas`) drops a ready-made opening message
   with credentials into the composer. With `CHAOS_ENABLED=true` a header menu sends `X-Chaos`
   presets: model rate-limited, refund tool timeout, knowledge base down, all models down.
-* **Wake-up.** The page pings `/healthz` on load, which wakes a sleeping free-tier API. Session
-  creation also retries until the host is up.
+* **Wake-up.** The page pings `/healthz` on load, which starts a cold API instance and the
+  database behind it. Session creation also retries until the host is up.
 
 Model output is rendered with `react-markdown`, without raw HTML. The SSE reader is a small
 `fetch`-based parser (`lib/sse.ts`), because `EventSource` cannot POST.
@@ -399,8 +399,8 @@ categorical set; every bar is also labelled, so color is never the only cue.
   append a correction with the real id. The reply has already streamed, so it is corrected
   rather than silently rewritten.
 
-**Abuse limits** (`protection.py`, in-memory token buckets for a single instance; Redis with the
-same interface if scaled out). All limits answer 429 with `Retry-After`, which the UI shows as a
+**Abuse limits** (`protection.py`, in-memory token buckets in each API instance; Redis with the
+same interface would share them across instances). All limits answer 429 with `Retry-After`, which the UI shows as a
 countdown:
 
 | Limit | Default |
@@ -467,23 +467,27 @@ Locally it drives the installed Edge (no browser download); CI uses Chromium.
 
 ## Deployment
 
-| Piece | Host (free) | Config |
+| Piece | Host (free, no card) | Config |
 |---|---|---|
-| Web | Vercel, root directory `apps/web` | `NEXT_PUBLIC_API_URL` (the build fails without it) |
-| API | Render free web service, Docker | [`render.yaml`](render.yaml) Blueprint |
-| Database | Neon Postgres 17 + pgvector | `DATABASE_URL` on Render |
+| Web | Vercel project, root directory `apps/web` | `NEXT_PUBLIC_API_URL` (the build fails without it) |
+| API | Vercel project, root directory `apps/api`: FastAPI as a Python function in `pdx1` (Portland) | [`app.py`](apps/api/app.py), [`vercel.json`](apps/api/vercel.json), `[tool.vercel]` in `pyproject.toml` |
+| Database | Neon Postgres 17 + pgvector in AWS `us-west-2` (Oregon), next to the API | `DATABASE_URL` on the API project |
 
 Step-by-step setup is in [docs/deploy.md](docs/deploy.md).
 
-* **Boot.** `serve` runs migrations, then knowledge-base ingest (a no-op when unchanged),
-  re-seeds the demo customers, loads the embedding model, and only then opens the port. Render's
-  free tier has no pre-deploy hook, so the boot does this itself. It is one Python process: each
-  extra process cost 10–25 s of imports at 0.1 CPU.
-* **Image.** The embedding model is baked into the image, so a cold start never downloads it.
-  The image runs as a non-root user.
-* **Deploys.** Render redeploys only after CI passes on `main`. Vercel deploys every push.
-* **Client addresses.** Behind Render's proxy, per-IP limits read `X-Forwarded-For` from the
-  right (`TRUSTED_PROXY_HOPS`), so a forged header cannot dodge them.
+* **Entrypoint.** Vercel detects [`apps/api/app.py`](apps/api/app.py), which serves the same
+  `create_app()` as every other entry point. The FastAPI lifespan runs as usual: it connects to
+  the database, builds the agent and loads the embedding model before the first request.
+* **Build.** After the dependencies install, `scripts/vercel_build.py` downloads
+  bge-small-en-v1.5 and bundles it with the function as plain files (67 MB). A cold start loads it
+  from disk and never downloads it. If the bundle ever lacked it, the API would download it into
+  `/tmp`, the only writable directory.
+* **Database setup.** A function has no boot phase, so migrations, knowledge-base indexing and
+  demo seeding are one idempotent command run against Neon: `uv run db-prepare`. Unchanged
+  documents are skipped. Re-run it after changing the knowledge base, or to reset the demo.
+* **Client addresses.** Vercel overwrites `X-Forwarded-For` with the real client address. Per-IP
+  limits read it from the right (`TRUSTED_PROXY_HOPS=1`), so a forged header can't dodge them. The
+  same code handles proxies that append to the header instead.
 * **Neon.** Its pooled endpoint is handled too: asyncpg's statement cache is disabled and
   prepared statements get unique names.
 * **Checking a deployment.** `uv run deploy-smoke --api <url> --web <url>` checks it end to end:
@@ -493,8 +497,20 @@ Step-by-step setup is in [docs/deploy.md](docs/deploy.md).
   * a real two-turn conversation (model, embeddings, pgvector, judge, citations);
   * voice config and the observability summary.
 
-**Sized for the free tier, measured.** The production image was run under Render's free limits
-(`docker run --memory=512m --cpus=0.1`), against an empty database the first time:
+**Rehearsed before deploying.** The API was run the way Vercel runs it, against the real Neon
+database:
+
+* Linux, the project mounted read-only with only `/tmp` writable, started from `app.py`.
+* The bundled model loaded in 2.3 s, and `deploy-smoke` passed 7/7, including a grounded two-turn
+  conversation.
+* Run again without the bundled model, the API fell back to downloading it into `/tmp` and served
+  searches.
+
+**The Docker image** (`apps/api/Dockerfile`, built by CI on every push) is the same API as a
+long-running server, for any container host. Its `serve` entrypoint migrates, indexes and seeds
+at boot, in one process, then serves. [`render.yaml`](render.yaml) deploys it on Render's free
+plan; Render asks for a card on file, which is why the live demo uses Vercel. The image was sized
+for that plan and measured under its limits (`docker run --memory=512m --cpus=0.1`):
 
 | | Result |
 |---|---|
@@ -505,14 +521,8 @@ Step-by-step setup is in [docs/deploy.md](docs/deploy.md).
 | Graceful shutdown (SIGTERM) | 3 s, in-flight turns drained |
 
 That test found a real bug. The model used to load in the background after the port opened, so
-at 0.1 CPU the first question's search timed out twice. It now loads before the port opens, and
-the host routes no traffic until it has.
-
-**Cold starts.** Render spins the free instance down after 15 idle minutes and takes about a
-minute to wake. The page pings `/healthz` on load and shows *Waking server* until the API
-answers. An optional GitHub Action ([`keep-warm.yml`](.github/workflows/keep-warm.yml)) pings it
-every 10 minutes while the demo is under review; it is off unless the `KEEP_WARM_URL` repository
-variable is set.
+at 0.1 CPU the first question's search timed out twice. It now loads during startup, before any
+traffic is served, on both hosts.
 
 ## Local development
 
@@ -552,16 +562,18 @@ Decisions that were deliberate, and what would change with a budget or more time
 | Policy enforced in a pure function, not the prompt | Refund limits must hold even when the model is fooled (tested with a compromised model) | Move the rules to a versioned config owned by the billing team |
 | Three-band retrieval gate + judge, failing closed | Similarity ranges for answerable and out-of-scope questions overlap, so one threshold is unsafe | Re-calibrate with real traffic; add a reranker |
 | Free-tier models with a fallback chain | ~8k tokens/min per model is the binding constraint; the router spends it carefully | Paid tier with the same router; the drawer already shows list-price cost per 1,000 turns |
-| In-process rate limits and turn tasks | One free instance; no Redis to pay for | Redis buckets and a queue for turns; the interfaces are already narrow |
+| In-process rate limits and turn tasks | No Redis to pay for; each API instance enforces its own limits | Redis buckets and a queue for turns; the interfaces are already narrow |
 | Local embeddings (bge-small, 384-d) | No key, no per-call cost, baked into the image | Larger or hosted embeddings if recall on a bigger corpus needs it |
 | Events stored as JSON per turn | One schema powers live UI, reload, recovery and analytics | OpenTelemetry export to a tracing backend; partitioning by date |
 | Mock CRM in Postgres | Realistic constraints (row locks, `CHECK`s, idempotency keys) without a vendor | Adapters to the real billing and helpdesk APIs behind the same tool interface |
 
 Known limits of the demo:
 
-* The free API sleeps when idle.
+* The free database suspends after 5 idle minutes; the next request waits a few seconds for it.
+* On Vercel, a turn whose browser disconnects mid-way finishes only if the function keeps
+  running, which Vercel doesn't document. The Docker deployment guarantees it.
 * Orpheus TTS needs a one-time terms acceptance in the Groq console. Until then the browser's
   voice is used.
-* Rate limits reset when the instance restarts.
+* Rate limits are per API instance and reset when an instance is recycled.
 * The observability endpoints are open, so the demo can be explored. Set `OBSERVABILITY_TOKEN` to
   close them.

@@ -1,0 +1,6 @@
+# Not needed by the deployed function (keeps the bundle small).
+tests/
+eval/
+.cache/
+Dockerfile
+.dockerignore

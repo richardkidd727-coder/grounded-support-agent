@@ -1,117 +1,134 @@
-# Deploying: Neon + Render + Vercel
+# Deploying: Neon + Vercel
 
-About 20 minutes, all on free plans with no card. Order matters: database → API → web → wire
-CORS back to the web URL → verify.
+About 20 minutes, all on free plans with no card. The API and the web app are two Vercel
+projects from the same repository. Order matters: database → API → web → wire CORS back to the
+web URL → verify.
 
-You need the GitHub repo, a Groq API key (`GROQ_API_KEY` from your `.env`), and the three
-accounts below (sign up with GitHub for each).
+You need the GitHub repo, a Groq API key (`GROQ_API_KEY` from your `.env`), and accounts on
+[Neon](https://neon.com) and [Vercel](https://vercel.com) (sign up with GitHub for both). Both
+projects deploy from `main`, so merge your changes first.
 
 ## 1. Database: Neon
 
-1. <https://neon.com> → **Sign up** → **Create project**:
+1. **Create project**:
    * Name: `support-agent`
-   * Postgres version: **17**
-   * Region: **AWS US West 2 (Oregon)**. It sits next to the Render region in `render.yaml`;
-     if you change one, change both.
-2. On the project dashboard click **Connect**. Turn **Connection pooling off** to get the
-   *direct* string; the pooled one also works, but direct is simpler for a single server. Copy
-   the string. It looks like:
+   * Region: **AWS US West 2 (Oregon)**. The API runs in Vercel's `pdx1` (Portland), the same AWS
+     region ([`apps/api/vercel.json`](../apps/api/vercel.json)); if you change one, change both.
+   * Postgres **17**, if a version is offered. Leave the other services (storage, functions,
+     auth…) off.
+2. Project dashboard → **Connect** → turn **Connection pooling off** → copy the string:
 
    ```
    postgresql://neondb_owner:...@ep-xxx-yyy.us-west-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
    ```
 
-   Nothing else to do. The API's first boot enables `pgvector`, creates the tables, indexes the
-   knowledge base and seeds the demo customers.
+   The default database `neondb` is the one to use. The pooled string also works.
 
-## 2. API: Render
+## 2. Prepare the database (once, from your machine)
 
-1. <https://render.com> → **Sign up** with GitHub → allow access to the repository.
-2. **New → Blueprint** → pick the repo. Render reads [`render.yaml`](../render.yaml) and shows
-   one service, `support-agent-api` (free, Docker).
-3. Fill in the three prompted values:
+A Vercel function has no boot phase to set up a database in, so do it from the repo:
+
+```bash
+cd apps/api
+DATABASE_URL='<the Neon string>' uv run db-prepare
+```
+
+It enables `pgvector`, creates the tables, indexes the knowledge base (~1–2 minutes) and seeds
+the demo customers, then prints `db-prepare: migrated, indexed, seeded 9 demo customers`. It is
+idempotent: re-run it after changing `apps/api/knowledge_base/`, and to reset the demo.
+
+## 3. API: Vercel project `apps/api`
+
+1. Vercel → **Add New… → Project** → import the repository.
+2. **Project Name**: e.g. `support-agent-api`. It becomes the URL, so pick something unique.
+3. **Root Directory → Edit → `apps/api`**. Vercel detects **FastAPI** from
+   [`app.py`](../apps/api/app.py); leave the build settings at their defaults.
+4. **Environment Variables**:
 
    | Key | Value |
    |---|---|
    | `DATABASE_URL` | the Neon string from step 1 |
    | `GROQ_API_KEY` | your Groq key |
-   | `CORS_ORIGINS` | `http://localhost:3000` for now; replaced in step 4 |
+   | `CORS_ORIGINS` | `http://localhost:3000` for now; replaced in step 5 |
+   | `ENV` | `production` |
+   | `TRUSTED_PROXY_HOPS` | `1` |
+   | `DEMO_MODE` | `true` |
+   | `CHAOS_ENABLED` | `true` |
+   | `LOG_LEVEL` | `INFO` |
 
-4. **Apply**. The first build takes ~5–10 minutes: it installs dependencies and bakes the
-   embedding model into the image. The *first boot* then embeds the knowledge base into the
-   empty database, which takes up to ~6 minutes on the free CPU, once. The log shows `indexed …`
-   lines, `boot: seeded 9 demo customers`, `embedder_ready`, then a JSON `startup` line. Later
-   boots skip the indexing and take about a minute.
-5. Copy the service URL, e.g. `https://support-agent-api-xxxx.onrender.com`. Open
-   `<url>/readyz`; it should say `"status":"ready","database":true`.
+5. **Deploy**. The build installs the dependencies, then runs
+   [`scripts/vercel_build.py`](../apps/api/scripts/vercel_build.py), which bundles the embedding
+   model; its log line reads `vercel build: BAAI/bge-small-en-v1.5 bundled in model_cache/ (67 MB)`.
+6. Copy the **production domain** from the project page (**Domains**), e.g.
+   `https://support-agent-api.vercel.app`. Use that one, not a per-deployment URL: those are
+   behind Vercel's login. Open `<domain>/readyz`; it should say
+   `"status":"ready","database":true`.
 
-## 3. Web: Vercel
+## 4. Web: Vercel project `apps/web`
 
-1. <https://vercel.com> → **Sign up** with GitHub → **Add New… → Project** → import the repo.
-2. **Root Directory → Edit → `apps/web`**. Vercel detects Next.js and the npm workspace; leave
+1. **Add New… → Project** → import the same repository again.
+2. **Project Name**: e.g. `support-agent-web`.
+3. **Root Directory → Edit → `apps/web`**. Vercel detects Next.js and the npm workspace; leave
    the build and install commands at their defaults.
-3. **Environment Variables**: `NEXT_PUBLIC_API_URL` = the Render URL from step 2, with no
+4. **Environment Variables**: `NEXT_PUBLIC_API_URL` = the API domain from step 3, with no
    trailing slash. The build fails on purpose if this is missing: the URL is compiled into the
    page and its security policy.
-4. **Deploy**. Copy the production URL, e.g. `https://grounded-support-agent.vercel.app`.
+5. **Deploy**, then copy this project's production domain.
 
-If you change `NEXT_PUBLIC_API_URL` later, **Redeploy**: it is read at build time.
+If you change `NEXT_PUBLIC_API_URL` later, **Redeploy** the web project: it is read at build time.
 
-## 4. Point the API at the web app
+## 5. Point the API at the web app
 
-Render → `support-agent-api` → **Environment** → set `CORS_ORIGINS` to the Vercel production URL
-(no trailing slash) → **Save, rebuild and deploy**. Several origins are comma-separated. Vercel
+API project → **Settings → Environment Variables** → edit `CORS_ORIGINS` → the web production
+domain (no trailing slash) → **Save**. Then **Deployments** → the latest one → **⋯ → Redeploy**:
+environment changes apply from the next deployment. Several origins are comma-separated. Vercel
 *preview* URLs are not allowed on purpose; only production is.
 
-## 5. Groq: enable the server voice (one time)
+## 6. Groq: enable the server voice (one time)
 
 Open <https://console.groq.com/playground?model=canopylabs/orpheus-v1-english> and accept the
 model's terms. Until then voice replies use the browser's own speech synthesis. Everything else
-works either way. The API re-checks on its next restart.
+works either way. New API instances pick the change up automatically.
 
-## 6. Verify
+## 7. Verify
 
 From the repo:
 
 ```bash
 cd apps/api
-uv run deploy-smoke --api https://support-agent-api-xxxx.onrender.com --web https://<your-app>.vercel.app
+uv run deploy-smoke --api https://<api-domain> --web https://<web-domain>
 ```
 
 Every line should say `PASS`. The check spends about three model calls. If the
-*Client address* line fails, it prints the `TRUSTED_PROXY_HOPS` value to set on Render.
+*Client address* line fails, it prints the `TRUSTED_PROXY_HOPS` value to set on the API project.
 
-Then open the web URL and run through *Try it in a minute* in the README. The mic needs HTTPS,
-which both hosts provide.
-
-## Optional: keep the demo warm while it's being reviewed
-
-Render's free instance sleeps after 15 idle minutes and takes ~1 minute to wake. To reduce that:
-
-* GitHub repo → **Settings → Secrets and variables → Actions → Variables → New repository
-  variable**.
-* Name it `KEEP_WARM_URL`, with the value `https://support-agent-api-xxxx.onrender.com/healthz`.
-
-[`keep-warm.yml`](../.github/workflows/keep-warm.yml) then pings it every 10 minutes. One
-always-on service uses ~744 of the 750 free instance hours a month. Delete the variable to stop.
+Then open the web domain and run through *Try it in a minute* in the README. The mic needs HTTPS,
+which Vercel provides.
 
 ## Before recording the demo
 
-* Open the web URL a minute early, so the API is awake.
+* Open the web domain a minute early: the first request starts an API instance and wakes the
+  database (a few seconds each).
 * Reset the demo customers if you've already used them:
-  `curl -X POST https://support-agent-api-xxxx.onrender.com/api/demo/reset`. Every restart also
-  re-seeds them.
+  `curl -X POST https://<api-domain>/api/demo/reset`.
 * Use headphones for voice, so the agent's voice doesn't trigger an interruption.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| Page stuck on *Waking server*, then *Server unreachable* | The API is still building or crashed: Render → Logs. A wrong `NEXT_PUBLIC_API_URL` looks the same; check it and redeploy Vercel |
-| Browser console: *blocked by CORS policy* | `CORS_ORIGINS` on Render doesn't exactly match the Vercel URL (scheme, no trailing slash) |
-| Browser console: *violates Content Security Policy … connect-src* | Vercel was built with a different API URL: fix `NEXT_PUBLIC_API_URL`, redeploy |
-| `/readyz` shows `"database": false` | `DATABASE_URL` is wrong, or the Neon compute is suspended and still waking: retry |
-| Replies say the models are busy | Groq free-tier per-minute limits; wait for the countdown. `GROQ_API_KEY` missing shows as `"status":"degraded"` in `/readyz` |
-| Render deploy didn't start after a push | `autoDeployTrigger: checksPass` waits for CI to go green on `main`; a change outside `apps/api/` doesn't redeploy the API |
-| Memory errors in Render logs | The free instance has 512 MB; measured peak use is ~285 MB (see the README), so look at recent changes |
-| First deploy marked failed while `indexed …` lines are still appearing | The first boot is still embedding the knowledge base. Redeploy: indexing resumes, and already-indexed documents are skipped |
+| Page stuck on *Waking server*, then *Server unreachable* | The API deployment failed or crashed: API project → **Logs**. A wrong `NEXT_PUBLIC_API_URL` looks the same; check it and redeploy the web project |
+| Browser console: *blocked by CORS policy* | `CORS_ORIGINS` on the API project doesn't exactly match the web domain (scheme, no trailing slash), or the API wasn't redeployed after changing it |
+| Browser console: *violates Content Security Policy … connect-src* | The web project was built with a different API URL: fix `NEXT_PUBLIC_API_URL`, redeploy |
+| `/readyz` shows `"database": false` | `DATABASE_URL` is wrong, or the Neon compute is waking up: retry |
+| API answers but searches fail, or replies say the knowledge base is down | Step 2 wasn't run against this database: run `db-prepare` |
+| Replies say the models are busy | Groq free-tier per-minute limits; wait for the countdown. A missing `GROQ_API_KEY` shows as `"status":"degraded"` in `/readyz` |
+| API logs show `embedder_ready … source: /tmp/fastembed` | The build didn't bundle the model, so each cold start downloads it (slower, but it works). Check the build log for the `vercel build:` line |
+| A push redeployed both projects | Each project builds every push by default. Optional: **Settings → Build and Deployment → Ignored Build Step** to skip builds when its root directory is unchanged |
+
+## Alternative: the Docker image on Render
+
+[`render.yaml`](../render.yaml) deploys the same API as a long-running container on Render's free
+plan (Render asks for a card on file). There `serve` does step 2 itself on every boot, and
+`TRUSTED_PROXY_HOPS=1` also applies. Use it with **New → Blueprint**, entering `DATABASE_URL`,
+`GROQ_API_KEY` and `CORS_ORIGINS` when prompted.
