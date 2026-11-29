@@ -395,6 +395,15 @@ async def test_requests_are_left_to_the_model() -> None:
     h = Harness([Reply("Sure - what's your account email?")])
     await h.run("Hey, can you help me with the refund?")
     assert not any(m.role == "tool" for m in h.request(0).messages)
+async def test_extra_messages_the_model_appends_are_neither_shown_nor_remembered() -> None:
+    glued = "Which invoice should I refund?Sure thing, just tell me.Whenever you're ready."
+    h = Harness([Reply(glued)])
+    out = await h.run()
+    assert "".join(e.text for e in h.of(TokenDelta)) == "Which invoice should I refund?"
+    assert out.final_text == "Which invoice should I refund?"
+    assert out.messages[-1].content == "Which invoice should I refund?"  # history stays clean
+    llm_step = next(e for e in h.of(StepCompleted) if e.kind == StepKind.LLM)
+    assert llm_step.output_preview["extra_messages_dropped"] is True
 
 
 async def test_history_is_sent_before_the_new_message() -> None:
