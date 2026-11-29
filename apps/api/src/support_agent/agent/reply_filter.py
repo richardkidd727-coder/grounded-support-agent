@@ -15,14 +15,15 @@ from __future__ import annotations
 
 import re
 
-# A sentence end after a lowercase letter, digit or dot (so "U.S.A" doesn't match), possibly
-# with one space before it ("like alice@... ?Okay" was seen live), optionally closed by
-# quotes/brackets, then a capital with no space in between.
+# A sentence end, then a capital with no space in between. The end may mix in closing quotes
+# and brackets and follow one space; all three forms were seen live: "10012?Got",
+# "like alice@... ?Okay", "(or .net, .org, etc.)?Sure". Not after a capital, so "U.S.A" stays.
+# Checked against every agent reply stored in production: it cuts the 5 joined ones, nothing else.
 _ENDS = ".!?…"  # sentence ends, including the ellipsis character
 _CLOSERS = "\"'”’)\\]"  # noqa: RUF001 - curly quotes are the point
-_JOIN = re.compile(f"(?<=[a-z0-9.…]) ?[{_ENDS}]+[{_CLOSERS}]*(?=[A-Z])")
+_JOIN = re.compile(f"(?<![A-Z\\s]) ?[{_ENDS}][{_ENDS}{_CLOSERS}]*(?=[A-Z])")
 # A tail that could still turn out to be a join once the next chunk arrives.
-_OPEN_END = re.compile(f"(?<=[a-z0-9.…]) ?[{_ENDS}]+[{_CLOSERS}]*$")
+_OPEN_END = re.compile(f"(?<![A-Z\\s]) ?[{_ENDS}][{_ENDS}{_CLOSERS}]*$")
 
 
 class FirstMessageOnly:

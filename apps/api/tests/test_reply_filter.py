@@ -71,3 +71,26 @@ SPACED = "Could you tell me the full email, like alice@... ?Okay, please provide
 def test_a_join_after_a_space_is_found_too(chunks: list[str]) -> None:
     shown, f = stream(chunks)
     assert shown == "Could you tell me the full email, like alice@... ?" and f.cut
+
+
+# Every form seen live: the end can follow a bracket, a space, or mix in closing quotes.
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (
+            "Could you confirm the exact email, in the format name@domain.com (or .net, .org, "
+            "etc.)?Sure thing, just let me know the full email address.",
+            "Could you confirm the exact email, in the format name@domain.com (or .net, .org, "
+            "etc.)?",
+        ),
+        (
+            "See (Refund Policy > Pro plan).Next, pick an invoice.",
+            "See (Refund Policy > Pro plan).",
+        ),
+        ('You said "yes."Then I asked again.', 'You said "yes."'),
+    ],
+)
+def test_every_join_form_seen_live_is_cut(text: str, kept: str) -> None:
+    for chunks in [[text], *every_split(text)]:
+        shown, f = stream(chunks)
+        assert shown == kept and f.cut
