@@ -421,6 +421,14 @@ async def test_tools_see_everything_the_customer_said_but_not_the_agent() -> Non
     assert FakeVerify.customer_text == "it's alice at northpeak dot example\n4242"
 
 
+async def test_thanks_is_answered_without_a_model_call() -> None:
+    h = Harness([])  # the fake model raises if it is called at all
+    out = await h.run("Thanks, I appreciate it.")
+    assert out.outcome == "answered" and out.final_text.startswith("You're welcome!")
+    assert h.llm.requests == [] and h.of(TurnMetrics)[0].llm_calls == []
+    assert [m.role for m in out.messages] == ["user", "assistant"]  # remembered like any turn
+
+
 async def test_history_is_sent_before_the_new_message() -> None:
     history = [
         StoredMessage("t0", "voice", ChatMessage("user", "earlier, by voice")),

@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from support_agent.agent.context import StoredMessage, window
+from support_agent.agent.courtesy import courtesy_reply, is_courtesy
 from support_agent.agent.grounding import GroundingJudge, GroundingVerdict
 from support_agent.agent.output_guard import invented_references
 from support_agent.agent.policy_questions import needs_policy_search
@@ -276,6 +277,9 @@ class Agent:
     # --- loop ------------------------------------------------------------------------------
 
     async def _loop(self, turn: _Turn) -> Outcome:
+        if is_courtesy(turn.inp.user_text):  # thanks / goodbye: no model call (see courtesy)
+            await self._say(turn, courtesy_reply(turn.inp.user_text, turn.inp.mode))
+            return "answered"
         await self._search_policy_question(turn)
         for step in range(self._settings.agent_max_steps):
             try:
