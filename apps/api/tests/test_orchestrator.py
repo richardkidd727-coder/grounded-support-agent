@@ -45,7 +45,10 @@ class FakeVerify(Tool[VerifyIdentityInput, VerifyIdentityOutput]):
     name, label, description = "verify_identity", "Verifying identity...", "verify"
     input_model, output_model = VerifyIdentityInput, VerifyIdentityOutput
 
+    customer_text: str | None = None
+
     async def run(self, args: VerifyIdentityInput, ctx: ToolContext) -> VerifyIdentityOutput:
+        FakeVerify.customer_text = ctx.customer_text
         ctx.auth.customer_id, ctx.auth.customer_name, ctx.auth.tier = "cus_a", "Alice", Tier.PRO
         return VerifyIdentityOutput(
             verified=True, customer_name="Alice", attempts_remaining=3, message="ok"
@@ -377,6 +380,26 @@ async def test_text_before_and_after_tools_is_separated() -> None:
     assert out.final_text == "Let me check.\n\nVerified!"
 
 
+async def test_a_policy_question_is_searched_before_the_model_answers() -> None:
+    question = "If I don't want a full refund, what are the other options?"
+    h = Harness([Reply("Per the policy, you can cancel instead.")])
+    out = await h.run(question)
+    call, result = h.request(0).messages[-2:]  # the model sees the search already done
+    assert call.tool_calls[0].name == "search_policies"
+    assert call.tool_calls[0].arguments == {"query": question}
+    assert result.role == "tool" and json.loads(result.content)["excerpts"]
+    tool_steps = [e.name for e in h.of(StepCompleted) if e.kind == StepKind.TOOL]
+    assert tool_steps == ["search_policies"]  # visible in the trace like any search
+    assert h.of(TurnCompleted)[0].citations  # and cited
+    assert [m.role for m in out.messages] == ["user", "assistant", "tool", "assistant"]
+
+
+async def test_requests_are_left_to_the_model() -> None:
+    h = Harness([Reply("Sure - what's your account email?")])
+    await h.run("Hey, can you help me with the refund?")
+    assert not any(m.role == "tool" for m in h.request(0).messages)
+
+
 async def test_extra_messages_the_model_appends_are_neither_shown_nor_remembered() -> None:
     glued = "Which invoice should I refund?Sure thing, just tell me.Whenever you're ready."
     h = Harness([Reply(glued)])
@@ -386,6 +409,16 @@ async def test_extra_messages_the_model_appends_are_neither_shown_nor_remembered
     assert out.messages[-1].content == "Which invoice should I refund?"  # history stays clean
     llm_step = next(e for e in h.of(StepCompleted) if e.kind == StepKind.LLM)
     assert llm_step.output_preview["extra_messages_dropped"] is True
+
+
+async def test_tools_see_everything_the_customer_said_but_not_the_agent() -> None:
+    history = [
+        StoredMessage("t0", "voice", ChatMessage("user", "it's alice at northpeak dot example")),
+        StoredMessage("t0", "voice", ChatMessage("assistant", "And the card digits?")),
+    ]
+    h = Harness([Reply(tool_calls=[("verify_identity", VERIFY_ARGS)]), Reply("Verified.")])
+    await h.run("4242", history=history)
+    assert FakeVerify.customer_text == "it's alice at northpeak dot example\n4242"
 
 
 async def test_history_is_sent_before_the_new_message() -> None:

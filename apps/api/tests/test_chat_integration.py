@@ -88,7 +88,8 @@ def test_conversation_over_sse_remembers_identity_and_history(make_client: Any) 
         assert created.status_code == 201
         sid = created.json()["session_id"]
 
-        res = client.post("/api/chat/stream", json={"session_id": sid, "message": "hi, it's me"})
+        first = "hi, it's alice@northpeak.example, card ending 4242"
+        res = client.post("/api/chat/stream", json={"session_id": sid, "message": first})
         assert res.status_code == 200
         assert res.headers["content-type"].startswith("text/event-stream")
         events = parse_sse(res.text)
@@ -104,7 +105,7 @@ def test_conversation_over_sse_remembers_identity_and_history(make_client: Any) 
         assert parse_sse(res.text)[-1]["final_text"] == "Your plan is Pro."
         third_request = llm.requests[2]
         assert "verified as Alice Martin (pro plan)" in third_request.messages[0].content
-        assert any(m.content == "hi, it's me" for m in third_request.messages)
+        assert any(m.content == first for m in third_request.messages)
         assert "issue_refund" in {t["name"] for t in third_request.tools}
 
         view = client.get(f"/api/sessions/{sid}").json()

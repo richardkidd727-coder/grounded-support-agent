@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 from datetime import datetime
@@ -91,6 +92,44 @@ async def find_customer_by_email(conn: AsyncConnection, email: str) -> Customer 
         )
     ).first()
     return _customer(row) if row else None
+
+
+def email_key(email: str) -> str:
+    """How failed verifications are keyed: a hash of the normalised email, never the email."""
+    return hashlib.sha256(email.strip().lower().encode()).hexdigest()
+
+
+async def lock_verification(conn: AsyncConnection, key: str) -> None:
+    """Serialise attempts on one email until the transaction ends, so that concurrent
+    guesses from several conversations can't all pass the failure check at once."""
+    await conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": key})
+
+
+async def recent_verification_failures(conn: AsyncConnection, key: str, *, since: datetime) -> int:
+    count = await conn.scalar(
+        text(
+            "SELECT count(*) FROM verification_failures "
+            "WHERE email_hash = :k AND failed_at > :since"
+        ),
+        {"k": key, "since": since},
+    )
+    return int(count or 0)
+
+
+async def record_verification_failure(
+    conn: AsyncConnection, key: str, session_id: str, now: datetime
+) -> None:
+    await conn.execute(
+        text(
+            "INSERT INTO verification_failures (email_hash, session_id, failed_at) "
+            "VALUES (:k, :sid, :now)"
+        ),
+        {"k": key, "sid": session_id, "now": now},
+    )
+
+
+async def clear_verification_failures(conn: AsyncConnection, key: str) -> None:
+    await conn.execute(text("DELETE FROM verification_failures WHERE email_hash = :k"), {"k": key})
 
 
 async def get_contract(conn: AsyncConnection, customer_id: str) -> Contract | None:
@@ -311,5 +350,6 @@ async def insert_ticket(
 
 
 async def wipe(conn: AsyncConnection) -> None:
-    """Remove all CRM data (cascades to every dependent table)."""
+    """Remove all CRM data (cascades to every dependent table) and verification lockouts."""
     await conn.execute(text("TRUNCATE customers CASCADE"))
+    await conn.execute(text("TRUNCATE verification_failures"))

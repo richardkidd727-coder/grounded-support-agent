@@ -97,6 +97,9 @@ class ToolContext:
     auth: SessionAuth = field(default_factory=SessionAuth)
     chaos: ChaosPlan | None = None
     clock: Callable[[], datetime] = utcnow
+    # Everything the customer has said in this conversation (set by the orchestrator), so that
+    # verify_identity can refuse an email the customer never gave. None: direct tool use (tests).
+    customer_text: str | None = None
 
     def require_customer(self) -> str:
         if self.auth.customer_id is None:  # the executor checks this first; belt and braces

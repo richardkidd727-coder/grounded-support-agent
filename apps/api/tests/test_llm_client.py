@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
-from support_agent.llm.openai_compat import OpenAICompatClient
+from support_agent.llm.openai_compat import OpenAICompatClient, ThinkStripper
 from support_agent.llm.schema import compact_schema
 from support_agent.llm.types import (
     ChatMessage,
@@ -206,3 +206,61 @@ async def test_tracks_the_per_minute_token_budget_from_headers() -> None:
     assert client.budget_wait_s(500) == 0.0
     assert client.budget_wait_s(1600) == pytest.approx(10.0, abs=0.2)
     assert client.budget_wait_s(7000) == 0.0  # can never fit: let the provider say so
+
+
+# --- Qwen's leaked reasoning (seen in production: a draft answer, "</think>", the answer again) ---
+
+DRAFT_THEN_ANSWER = [
+    "Here's the short version: refunds cover 60 days. ",
+    "Want me to check a charge? </th",
+    "ink>\n\n",
+    "Here's the short version: ",
+    "refunds cover 60 days.",
+]
+
+
+async def test_qwen_reasoning_before_a_closing_tag_is_dropped_and_the_answer_streams() -> None:
+    body = sse(*[delta(content=c) for c in DRAFT_THEN_ANSWER])
+    client = client_for(lambda _: httpx.Response(200, content=body), model="qwen/qwen3.8-27b")
+    items = await collect(client)
+    deltas = [i.text for i in items if isinstance(i, TextDelta)]
+    assert deltas == ["Here's the short version: ", "refunds cover 60 days."]  # still streamed
+    assert items[-1].text == "Here's the short version: refunds cover 60 days."
+
+
+async def test_qwen_reply_without_reasoning_is_released_whole_at_the_end() -> None:
+    body = sse(delta(content="All "), delta(content="good."))
+    client = client_for(lambda _: httpx.Response(200, content=body), model="qwen/qwen3.8-27b")
+    items = await collect(client)
+    assert [i.text for i in items if isinstance(i, TextDelta)] == ["All good."]
+    assert items[-1].text == "All good."
+
+
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        (["<think>plan the reply</think>", "Hello!"], "Hello!"),
+        (["<think>unfinished reasoning"], ""),
+        (["No reasoning at all."], "No reasoning at all."),
+    ],
+)
+def test_think_stripper(chunks: list[str], expected: str) -> None:
+    stripper = ThinkStripper()
+    assert "".join(stripper.feed(c) for c in chunks) + stripper.flush() == expected
+
+
+async def test_other_models_keep_their_text_untouched() -> None:
+    body = sse(delta(content="Use the </think> tag."))
+    items = await collect(client_for(lambda _: httpx.Response(200, content=body)))
+    assert items[-1].text == "Use the </think> tag."
+
+
+async def test_qwen_requests_turn_reasoning_off() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, content=sse(delta(content="ok")))
+
+    await collect(client_for(handler, model="qwen/qwen3.8-27b"))
+    assert seen["reasoning_effort"] == "none"

@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import re
 
-# A sentence end right after a lowercase letter or digit (so "U.S.A" and "3.5" don't match),
-# optionally closed by quotes/brackets, then a capital with no space in between.
+# A sentence end after a lowercase letter, digit or dot (so "U.S.A" doesn't match), possibly
+# with one space before it ("like alice@... ?Okay" was seen live), optionally closed by
+# quotes/brackets, then a capital with no space in between.
 _ENDS = ".!?…"  # sentence ends, including the ellipsis character
 _CLOSERS = "\"'”’)\\]"  # noqa: RUF001 - curly quotes are the point
-_JOIN = re.compile(f"(?<=[a-z0-9])[{_ENDS}]+[{_CLOSERS}]*(?=[A-Z])")
+_JOIN = re.compile(f"(?<=[a-z0-9.…]) ?[{_ENDS}]+[{_CLOSERS}]*(?=[A-Z])")
 # A tail that could still turn out to be a join once the next chunk arrives.
-_OPEN_END = re.compile(f"(?<=[a-z0-9])[{_ENDS}]+[{_CLOSERS}]*$")
+_OPEN_END = re.compile(f"(?<=[a-z0-9.…]) ?[{_ENDS}]+[{_CLOSERS}]*$")
 
 
 class FirstMessageOnly:

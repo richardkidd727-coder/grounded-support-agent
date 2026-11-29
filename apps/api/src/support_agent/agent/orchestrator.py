@@ -28,6 +28,7 @@ from typing import Any, Literal
 from support_agent.agent.context import StoredMessage, window
 from support_agent.agent.grounding import GroundingJudge, GroundingVerdict
 from support_agent.agent.output_guard import invented_references
+from support_agent.agent.policy_questions import needs_policy_search
 from support_agent.agent.presentation import completed_action, preview, redact_args, summarize
 from support_agent.agent.prompts import interruption_note, system_prompt
 from support_agent.agent.reply_filter import FirstMessageOnly
@@ -209,6 +210,10 @@ class Agent:
                 auth=inp.auth,
                 chaos=inp.chaos,
                 clock=self._clock,
+                customer_text="\n".join(
+                    [m.message.content for m in inp.history if m.message.role == "user"]
+                    + [inp.user_text]
+                ),
             ),
             started=time.perf_counter(),
             convo=[
@@ -271,6 +276,7 @@ class Agent:
     # --- loop ------------------------------------------------------------------------------
 
     async def _loop(self, turn: _Turn) -> Outcome:
+        await self._search_policy_question(turn)
         for step in range(self._settings.agent_max_steps):
             try:
                 result = await self._call_model(turn, step)
@@ -322,7 +328,7 @@ class Agent:
     async def _call_model(self, turn: _Turn, step: int) -> LlmResult:
         request = LlmRequest(
             messages=list(turn.convo),
-            tools=self._specs_all if turn.ctx.auth.verified else self._specs_unverified,
+            tools=self._offered(turn),
             max_output_tokens=self._settings.agent_max_output_tokens,
         )
         chaos = turn.inp.chaos
@@ -424,6 +430,35 @@ class Agent:
         return result
 
     # --- tools ----------------------------------------------------------------------------
+
+    def _offered(self, turn: _Turn) -> list[dict[str, Any]]:
+        return self._specs_all if turn.ctx.auth.verified else self._specs_unverified
+
+    async def _search_policy_question(self, turn: _Turn) -> None:
+        """A policy question is answered from this turn's excerpts, never from memory.
+
+        The prompt says so, but the model sometimes answered from earlier turns instead. Forcing
+        the call through `tool_choice` failed on Groq: the provider rejects a non-compliant reply
+        only after it has streamed. So the orchestrator runs the search itself, recorded exactly
+        as if the model had called it, and the model answers with the excerpts in front of it.
+        Grounding, citations and escalation apply as for any search (see policy_questions).
+        """
+        if not needs_policy_search(turn.inp.user_text):
+            return
+        if not any(t["name"] == "search_policies" for t in self._offered(turn)):
+            return
+        query = " ".join(turn.inp.user_text.split())[:300]
+        call = ToolCall(
+            id=f"call_search_{uuid.uuid4().hex[:12]}",
+            name="search_policies",
+            raw_arguments=json.dumps({"query": query}),
+        )
+        request = ChatMessage("assistant", "", (call,))
+        turn.convo.append(request)
+        turn.messages.append(request)
+        result = await self._run_tool(turn, call)
+        turn.convo.append(result)
+        turn.messages.append(result)
 
     async def _run_tool(self, turn: _Turn, call: ToolCall) -> ChatMessage:
         payload = await self._execute(turn, call.name, call.arguments)

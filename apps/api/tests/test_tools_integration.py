@@ -1,6 +1,7 @@
 """Tools against real Postgres, driven through the executor exactly as the agent will call them."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -107,6 +108,102 @@ async def test_verification_locks_after_three_failures(crm: Database, tools: Too
     )
     assert locked.error and locked.error.kind is ErrorKind.VERIFICATION_LOCKED
     assert ctx.auth.customer_id is None  # even the right answer is refused once locked
+
+
+# --- lockout per email, across conversations -------------------------------------------------
+
+ALICE_WRONG = {"email": "alice@northpeak.example", "card_last4": "1111"}
+ALICE_RIGHT = {"email": "alice@northpeak.example", "card_last4": "4242"}
+
+
+async def guess(tools: ToolExecutor, ctx: ToolContext, args: dict[str, str]) -> ToolOutcome:
+    return await tools.execute("verify_identity", args, ctx)
+
+
+async def test_new_conversations_do_not_reset_the_count(crm: Database, tools: ToolExecutor) -> None:
+    # 2 wrong guesses in each of 3 conversations: under the per-conversation limit every time
+    for n in range(3):
+        for _ in range(2 if n < 2 else 1):
+            assert not output(await guess(tools, make_ctx(crm, f"s{n}"), ALICE_WRONG))["verified"]
+    # 5 failures for this email in total: a fresh conversation is refused, even with the answer
+    ctx = make_ctx(crm, "fresh")
+    locked = await guess(tools, ctx, ALICE_RIGHT)
+    assert locked.error and locked.error.kind is ErrorKind.VERIFICATION_LOCKED
+    assert ctx.auth.customer_id is None
+
+
+async def test_emails_without_an_account_lock_the_same_way(
+    crm: Database, tools: ToolExecutor
+) -> None:
+    nobody = {"email": "nobody@nowhere.example", "card_last4": "1111"}
+    for n in range(5):
+        await guess(tools, make_ctx(crm, f"s{n}"), nobody)
+    locked = await guess(tools, make_ctx(crm, "fresh"), nobody)
+    assert locked.error and locked.error.kind is ErrorKind.VERIFICATION_LOCKED
+    async with crm.engine.connect() as conn:  # and the email itself is never stored
+        stored = await conn.scalar(
+            text("SELECT string_agg(email_hash, '') FROM verification_failures")
+        )
+    assert "nobody" not in stored
+
+
+async def test_a_successful_verification_clears_the_count(
+    crm: Database, tools: ToolExecutor
+) -> None:
+    for n in range(4):
+        await guess(tools, make_ctx(crm, f"a{n}"), ALICE_WRONG)
+    assert output(await guess(tools, make_ctx(crm, "owner"), ALICE_RIGHT))["verified"]
+    for n in range(4):  # a fresh budget: 4 more failures still don't lock the real owner out
+        await guess(tools, make_ctx(crm, f"b{n}"), ALICE_WRONG)
+    assert output(await guess(tools, make_ctx(crm, "owner-again"), ALICE_RIGHT))["verified"]
+
+
+async def test_failures_older_than_the_window_no_longer_count(
+    crm: Database, tools: ToolExecutor
+) -> None:
+    long_ago = make_ctx(crm, "old")
+    long_ago.clock = lambda: datetime.now(UTC) - timedelta(hours=25)
+    for _ in range(3):
+        await guess(tools, long_ago, ALICE_WRONG)
+    long_ago.auth = SessionAuth()
+    for _ in range(2):
+        await guess(tools, long_ago, ALICE_WRONG)
+    assert output(await guess(tools, make_ctx(crm, "today"), ALICE_RIGHT))["verified"]
+
+
+async def test_concurrent_guesses_cannot_slip_past_the_limit(
+    crm: Database, tools: ToolExecutor
+) -> None:
+    results = await asyncio.gather(
+        *(guess(tools, make_ctx(crm, f"c{n}"), ALICE_WRONG) for n in range(12))
+    )
+    locked = [r for r in results if r.error and r.error.kind is ErrorKind.VERIFICATION_LOCKED]
+    assert len(locked) == 7  # exactly 5 were checked; the rest found the email locked
+    async with crm.engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM verification_failures")) == 5
+
+
+async def test_demo_reset_clears_lockouts(crm: Database, tools: ToolExecutor) -> None:
+    for n in range(5):
+        await guess(tools, make_ctx(crm, f"s{n}"), ALICE_WRONG)
+    await seed_personas(crm)
+    assert output(await guess(tools, make_ctx(crm, "after-reset"), ALICE_RIGHT))["verified"]
+
+
+async def test_an_email_the_customer_never_gave_is_refused(
+    crm: Database, tools: ToolExecutor
+) -> None:
+    ctx = make_ctx(crm)
+    ctx.customer_text = "it was something about Alice with Norsepik. Four digits 4242."
+    refused = await guess(tools, ctx, ALICE_RIGHT)  # the right email, but guessed by the model
+    assert refused.error and refused.error.kind is ErrorKind.INVALID_ARGUMENTS
+    assert "ask the customer" in refused.error.message
+    assert ctx.auth.customer_id is None and ctx.auth.failed_attempts == 0  # not an attempt
+    async with crm.engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM verification_failures")) == 0
+
+    ctx.customer_text += "\nOkay it's alice at sign north peak dot example"
+    assert output(await guess(tools, ctx, ALICE_RIGHT))["verified"]
 
 
 @pytest.mark.parametrize(
