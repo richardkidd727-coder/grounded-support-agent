@@ -41,7 +41,51 @@ def model_options(provider: str, model: str) -> dict[str, Any]:
     if "gpt-oss" in model:
         # Reasoning tokens count against the per-minute budget; tool routing needs little.
         return {"reasoning_effort": "low"}
+    if "qwen3" in model:
+        return {"reasoning_effort": "none"}  # same budget reason; it also leaks less (below)
     return {}
+
+
+def writes_think_blocks(model: str) -> bool:
+    return "qwen" in model or "deepseek-r1" in model
+
+
+class ThinkStripper:
+    """Removes a reasoning block that a model writes into its answer text.
+
+    Seen with Qwen 3 on Groq: after a tool result the model drafts its answer, writes `</think>`,
+    then writes the answer again, with no opening tag. `reasoning_format: hidden` doesn't catch
+    it and `reasoning_effort: none` only makes it rarer, so the text is held back until the
+    closing tag (everything before it is dropped) or the end of the stream (no reasoning block:
+    release it all). The answer after the tag still streams live.
+    """
+
+    _CLOSE = "</think>"
+
+    def __init__(self) -> None:
+        self._held = ""
+        self._thinking = True  # until a closing tag or the end proves otherwise
+        self._at_start = True  # drop the whitespace between the tag and the answer
+
+    def feed(self, chunk: str) -> str:
+        if self._thinking:
+            self._held += chunk
+            end = self._held.find(self._CLOSE)
+            if end < 0:
+                return ""
+            self._thinking = False
+            chunk, self._held = self._held[end + len(self._CLOSE) :], ""
+        if self._at_start:
+            chunk = chunk.lstrip()
+            self._at_start = not chunk
+        return chunk
+
+    def flush(self) -> str:
+        if not self._thinking:
+            return ""
+        self._thinking = False
+        held, self._held = self._held, ""
+        return held.split("<think>", 1)[0].strip()  # an unclosed block is all reasoning
 
 
 @dataclass(slots=True)
@@ -194,6 +238,15 @@ class OpenAICompatClient:
         usage = Usage()
         finish: str | None = None
         ttft_ms: int | None = None
+        think = ThinkStripper() if writes_think_blocks(self.model) else None
+
+        def visible(content: str) -> str:
+            nonlocal ttft_ms
+            if content:
+                if ttft_ms is None:
+                    ttft_ms = round((time.perf_counter() - started) * 1000)
+                text.append(content)
+            return content
 
         async for line in response.aiter_lines():
             if time.perf_counter() - started > self._total_timeout_s:
@@ -222,11 +275,8 @@ class OpenAICompatClient:
             for choice in chunk.get("choices") or []:
                 delta = choice.get("delta") or {}
                 content = delta.get("content")
-                if content:
-                    if ttft_ms is None:
-                        ttft_ms = round((time.perf_counter() - started) * 1000)
-                    text.append(content)
-                    yield TextDelta(content)
+                if content and visible(think.feed(content) if think else content):
+                    yield TextDelta(text[-1])
                 for raw in delta.get("tool_calls") or []:
                     index = raw.get("index")
                     if index is None:  # some providers send whole calls without an index
@@ -240,6 +290,8 @@ class OpenAICompatClient:
                 if choice.get("finish_reason"):
                     finish = choice["finish_reason"]
 
+        if think and visible(think.flush()):
+            yield TextDelta(text[-1])
         tool_calls = tuple(
             ToolCall(id=p.id or f"call_{i}", name=p.name, raw_arguments="".join(p.args))
             for i, p in sorted(calls.items())

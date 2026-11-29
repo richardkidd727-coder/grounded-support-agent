@@ -377,6 +377,26 @@ async def test_text_before_and_after_tools_is_separated() -> None:
     assert out.final_text == "Let me check.\n\nVerified!"
 
 
+async def test_a_policy_question_is_searched_before_the_model_answers() -> None:
+    question = "If I don't want a full refund, what are the other options?"
+    h = Harness([Reply("Per the policy, you can cancel instead.")])
+    out = await h.run(question)
+    call, result = h.request(0).messages[-2:]  # the model sees the search already done
+    assert call.tool_calls[0].name == "search_policies"
+    assert call.tool_calls[0].arguments == {"query": question}
+    assert result.role == "tool" and json.loads(result.content)["excerpts"]
+    tool_steps = [e.name for e in h.of(StepCompleted) if e.kind == StepKind.TOOL]
+    assert tool_steps == ["search_policies"]  # visible in the trace like any search
+    assert h.of(TurnCompleted)[0].citations  # and cited
+    assert [m.role for m in out.messages] == ["user", "assistant", "tool", "assistant"]
+
+
+async def test_requests_are_left_to_the_model() -> None:
+    h = Harness([Reply("Sure - what's your account email?")])
+    await h.run("Hey, can you help me with the refund?")
+    assert not any(m.role == "tool" for m in h.request(0).messages)
+
+
 async def test_history_is_sent_before_the_new_message() -> None:
     history = [
         StoredMessage("t0", "voice", ChatMessage("user", "earlier, by voice")),
