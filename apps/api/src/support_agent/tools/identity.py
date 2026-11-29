@@ -22,20 +22,21 @@ INVOICE_ID_PATTERN = r"(?i)^INV-\d{4}-\d{5}$"
 _DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2212"), "-")
 
 
-# Words that stand for symbols when an email is spoken: "bob at sign chen labs dot example".
-_SPOKEN_SYMBOLS = re.compile(r"\b(?:at sign|at|sign|dot|underscore|dash|hyphen)\b")
-
-
 def _letters_and_digits(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
 def email_was_given(email: str, customer_text: str) -> bool:
-    """Did the customer actually say or type this email? Compares letters and digits only, so
-    "alice at north peak dot example" matches alice@northpeak.example but "something about
-    Alice with Norsepik" does not."""
-    said = _letters_and_digits(_SPOKEN_SYMBOLS.sub(" ", customer_text.lower()))
-    return _letters_and_digits(email) in said
+    """Did the customer say every part of this email (name, domain, ending)?
+
+    Part by part, not as one phrase: people dictate an email in pieces and correct themselves
+    ("Carla with C like circle", then "Lumen Health, that example"), and speech recognition
+    garbles the joining words ("add sign"). Letters and digits only, so "Lumen Health" matches
+    lumenhealth. But "something about Alice with Norsepik" never says northpeak or example.
+    """
+    said = _letters_and_digits(customer_text)
+    parts = [p for p in re.split(r"[^a-z0-9]+", email.lower()) if p]
+    return bool(parts) and all(part in said for part in parts)
 
 
 def normalize_invoice_id(value: Any) -> Any:

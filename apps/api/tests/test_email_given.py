@@ -15,6 +15,15 @@ from support_agent.tools.identity import email_was_given
         ("alice@northpeak.example", "okay it's alice at sign north peak dot example"),
         ("alice@northpeak.example", "Alice at northpeak dot example"),
         ("first_last@corp.example", "first underscore last at corp dot example"),
+        # production: "at sign" heard as "add sign"
+        ("carla@lumenhealth.example", "Carla with C like circle, add sign, lumenhealth.example."),
+        # production: dictated in pieces over several messages, with corrections
+        (
+            "carla@lumenhealth.example",
+            "Oh, Carla, we'd see. And it's going to be Lumen Health, that example.\n"
+            "No, no, no. Karla Witsi, not Kay.\n"
+            "Bro, no, Carla with C like circle.",
+        ),
     ],
 )
 def test_emails_the_customer_said(email: str, said: str) -> None:

@@ -37,7 +37,8 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     # gpt-oss-20b is judge-only: as an agent it was seen inventing a ticket id instead of calling
     # the tool. Small models are fine for narrow JSON verdicts, not for multi-step tool use.
-    agent_llm_chain: str = "groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b"
+    # Each Groq free model has its own 8,000 tokens/minute; a tool turn takes 2-3 calls of ~2.3k.
+    agent_llm_chain: str = "groq:openai/gpt-oss-120b,groq:openai/gpt-oss-20b,groq:qwen/qwen3.8-27b"
     judge_llm_chain: str = "groq:openai/gpt-oss-20b,groq:qwen/qwen3.8-27b"
     llm_read_timeout_s: float = 20.0  # max silence between streamed chunks (incl. first token)
     llm_total_timeout_s: float = 45.0  # one model call, end to end

@@ -53,7 +53,7 @@ flowchart LR
     Orch --> Guard[Output guard]
   end
   subgraph Groq["Groq (free)"]
-    LLM[gpt-oss-120b →<br/>qwen3.8-27b]
+    LLM[gpt-oss-120b →<br/>gpt-oss-20b → qwen3.8-27b]
     STT[Whisper]
     TTS[Orpheus TTS]
   end
@@ -112,7 +112,7 @@ voice and the observability drawer all consume it. TypeScript types are generate
 
 | Concern | Choice |
 |---|---|
-| Agent LLM | Groq free tier: `gpt-oss-120b`, falling back to `qwen3.8-27b` (Gemini plugs in by config) |
+| Agent LLM | Groq free tier: `gpt-oss-120b`, falling back to `gpt-oss-20b`, then `qwen3.8-27b`; each has its own per-minute budget (Gemini plugs in by config) |
 | Grounding judge | Groq `gpt-oss-20b` (JSON verdicts only) |
 | Voice | Groq Whisper (speech-to-text) + Orpheus TTS, browser speech synthesis as fallback |
 | Embeddings | `fastembed` running locally (`bge-small-en-v1.5`), no key |
@@ -180,15 +180,23 @@ documents state the same limits the code enforces.
 tier and the session id live in server-side `ToolContext`. The model cannot claim to be another
 customer, widen retrieval to another tier, or name a database column.
 
-**The email has to come from the customer.** `verify_identity` accepts only an email the customer
-actually said or typed in the conversation. It compares letters and digits only, so "alice at
-north peak dot example" matches alice@northpeak.example. A refused email doesn't count as a failed
-attempt; the agent is told to ask for it.
+**The email has to come from the customer.** `verify_identity` accepts an email only if the
+customer said every part of it (name, domain, ending) somewhere in the conversation. Only letters
+and digits are compared, so "carla add sign lumen health dot example" matches
+carla@lumenhealth.example. A refused email doesn't count as a failed attempt; the agent is told to
+ask for it.
 
-This was found live. A caller gave only Alice's card digits and *"something about Alice with
-Norsepik"*. The model sent `alice@northpeak.example` itself, which verified, and it listed her
-invoices while still asking for the email. It knew the address because the prompt's example of a
-spoken email was Alice's. The example now uses an address that isn't a customer.
+This was found live, twice.
+
+* *A guessed email verified.* A caller gave only Alice's card digits and *"something about Alice
+  with Norsepik"*. The model sent `alice@northpeak.example` itself, which verified, and it listed
+  her invoices while still asking for the email. It knew the address because the prompt's example
+  of a spoken email was Alice's. The example now uses an address that isn't a customer.
+* *The first guard was too strict.* It wanted the whole address as one phrase. A caller who
+  dictated it in pieces with corrections ("Carla with C like circle", "Lumen Health, that
+  example"), and whose "at sign" was heard as "add sign", was refused three times. Checking part
+  by part fixed it. In a replay the guard still refused `carla.diaz@example.com`, which the backup
+  model made up ("com" was never said).
 
 **Verification can't be brute-forced across conversations.** Each conversation allows 3 failed
 attempts, but that alone isn't enough: opening a new conversation would reset it, and the 4 card
@@ -630,6 +638,14 @@ Decisions that were deliberate, and what would change with a budget or more time
 Known limits of the demo:
 
 * The free database suspends after 5 idle minutes; the next request waits a few seconds for it.
+* Each Groq free model allows 8,000 tokens a minute, about 3 model calls, and a tool turn takes
+  2–3. Fast back-and-forth moves to `gpt-oss-20b`, then `qwen3.8-27b`, which are weaker: they
+  ask for details again more often. When all three are busy, the reply says so with a countdown.
+* `gpt-oss-120b` also has a daily cap of 200,000 tokens, about 30–40 tool turns, refilling
+  gradually over the day. Heavy testing moves the rest of the day onto the fallbacks.
+* A message that is only thanks or a goodbye gets a fixed reply from code, with no model call.
+  The fallback once answered "Thanks, I appreciate it" with its stock refusal, and every model
+  call counts against the caps above.
 * On Vercel, a turn whose browser disconnects mid-way finishes only if the function keeps
   running, which Vercel doesn't document. The Docker deployment guarantees it.
 * Orpheus TTS needs a one-time terms acceptance in the Groq console. Until then the browser's
