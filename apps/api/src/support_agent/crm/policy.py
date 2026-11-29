@@ -45,7 +45,11 @@ NON_REFUNDABLE_KINDS = frozenset(
     {InvoiceKind.OVERAGE, InvoiceKind.SETUP_FEE, InvoiceKind.MARKETPLACE}
 )
 REFUNDABLE_CONTRACT_STATUSES = frozenset({ContractStatus.ACTIVE, ContractStatus.GRACE_PERIOD})
-MAX_VERIFICATION_ATTEMPTS = 3
+MAX_VERIFICATION_ATTEMPTS = 3  # per conversation
+# Per sign-in email, across conversations: without this, opening a new conversation would reset
+# the count above and the 4 card digits could be guessed (10,000 combinations).
+ACCOUNT_LOCK_FAILURES = 5
+ACCOUNT_LOCK_WINDOW = timedelta(hours=24)
 
 
 class DenialCode(StrEnum):

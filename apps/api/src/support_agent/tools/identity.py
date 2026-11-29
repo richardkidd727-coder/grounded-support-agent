@@ -9,7 +9,11 @@ from typing import Annotated, Any, Self
 from pydantic import BeforeValidator, Field, StringConstraints, model_validator
 
 from support_agent.crm import repository as repo
-from support_agent.crm.policy import MAX_VERIFICATION_ATTEMPTS
+from support_agent.crm.policy import (
+    ACCOUNT_LOCK_FAILURES,
+    ACCOUNT_LOCK_WINDOW,
+    MAX_VERIFICATION_ATTEMPTS,
+)
 from support_agent.tools.base import ErrorKind, Tool, ToolContext, ToolError, ToolInput, ToolOutput
 
 INVOICE_ID_PATTERN = r"(?i)^INV-\d{4}-\d{5}$"
@@ -63,8 +67,9 @@ class VerifyIdentity(Tool[VerifyIdentityInput, VerifyIdentityOutput]):
         "account, issuing refunds or changing account fields. Needs the sign-in email plus a "
         "second factor: the last 4 digits of the card on file and/or an invoice number from the "
         "last 12 months (every factor given must match). Never ask for full card numbers, "
-        "passwords or 2FA codes. After 3 failed attempts verification is locked and you must "
-        "create an escalation ticket (category security)."
+        "passwords or 2FA codes. After 3 failed attempts in a conversation, or repeated failures "
+        "for the same email, verification is locked and you must create an escalation ticket "
+        "(category security)."
     )
     input_model = VerifyIdentityInput
     output_model = VerifyIdentityOutput
@@ -79,7 +84,21 @@ class VerifyIdentity(Tool[VerifyIdentityInput, VerifyIdentityOutput]):
             )
 
         now = ctx.clock()
-        async with ctx.deps.db.engine.connect() as conn:
+        key = repo.email_key(args.email)
+        async with ctx.deps.db.engine.begin() as conn:
+            await repo.lock_verification(conn, key)
+            failures = await repo.recent_verification_failures(
+                conn, key, since=now - ACCOUNT_LOCK_WINDOW
+            )
+            if failures >= ACCOUNT_LOCK_FAILURES:
+                # Checked before the factors, so even correct details are refused: otherwise
+                # guessing would simply continue. Emails with no account lock the same way.
+                raise ToolError(
+                    ErrorKind.VERIFICATION_LOCKED,
+                    "Identity verification for these details is temporarily locked after "
+                    "repeated failed attempts. Do not try again. Create an escalation ticket "
+                    "with category security; a human agent will verify the customer.",
+                )
             customer = await repo.find_customer_by_email(conn, args.email)
             matched = False
             if customer is not None:
@@ -93,6 +112,10 @@ class VerifyIdentity(Tool[VerifyIdentityInput, VerifyIdentityOutput]):
                     matched = await repo.invoice_belongs_to(
                         conn, args.invoice_id, customer.id, since=now - timedelta(days=365)
                     )
+            if customer is None or not matched:
+                await repo.record_verification_failure(conn, key, ctx.session_id, now)
+            else:
+                await repo.clear_verification_failures(conn, key)
 
         if customer is None or not matched:
             auth.failed_attempts += 1
