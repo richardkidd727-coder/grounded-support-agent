@@ -62,3 +62,12 @@ def test_nothing_is_shown_after_the_cut() -> None:
     f = FirstMessageOnly()
     f.feed("Which invoice?Sure. ")
     assert f.feed("Whenever you're ready.") == "" and f.flush() == ""
+
+
+SPACED = "Could you tell me the full email, like alice@... ?Okay, please provide the full email."
+
+
+@pytest.mark.parametrize("chunks", [[SPACED], *every_split(SPACED)])
+def test_a_join_after_a_space_is_found_too(chunks: list[str]) -> None:
+    shown, f = stream(chunks)
+    assert shown == "Could you tell me the full email, like alice@... ?" and f.cut

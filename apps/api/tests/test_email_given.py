@@ -1,0 +1,36 @@
+"""verify_identity only accepts an email the customer actually gave (see tools/identity.py)."""
+
+import pytest
+
+from support_agent.tools.identity import email_was_given
+
+
+@pytest.mark.parametrize(
+    ("email", "said"),
+    [
+        ("alice@northpeak.example", "My email is alice@northpeak.example, card 4242"),
+        # spoken forms, as speech recognition wrote them in production
+        ("bob@chenlabs.example", "It was 1881. bob at sign chenlabs.example was an email."),
+        ("bob@chenlabs.example", "Bob at sign Chen Labs dot example."),
+        ("alice@northpeak.example", "okay it's alice at sign north peak dot example"),
+        ("alice@northpeak.example", "Alice at northpeak dot example"),
+        ("first_last@corp.example", "first underscore last at corp dot example"),
+    ],
+)
+def test_emails_the_customer_said(email: str, said: str) -> None:
+    assert email_was_given(email, said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        # production: only a hint and the card digits; the model filled in the rest
+        "Actually, I don't remember my email, but it was something about Alice with Norsepik. "
+        "And actually, four digits would be 4242.",
+        "I'm Alice from Northpeak, card 4242",
+        "alice",
+        "",
+    ],
+)
+def test_names_and_hints_are_not_an_email(said: str) -> None:
+    assert not email_was_given("alice@northpeak.example", said)

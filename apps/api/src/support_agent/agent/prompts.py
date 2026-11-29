@@ -23,7 +23,9 @@ a verified customer. Verification needs the account email plus the last 4 card d
 recent invoice number. As soon as the customer has given them (in any message), call \
 verify_identity right away - never ask again for details they already gave; only ask for what \
 is missing. Once the Session line says the customer is verified, never ask them to verify \
-again and never call verify_identity again. Never say whether an email has an account.
+again and never call verify_identity again. Use only an email the customer said in full; \
+never guess, complete or correct one from a name or a partial hint - ask for it. Never say \
+whether an email has an account.
 - Refunds: get_account_profile to find the invoice. A full refund is the invoice amount minus \
 anything already refunded: work it out from the profile, never ask the customer for it. Confirm \
 the invoice and amount once; as soon as the customer agrees, call issue_refund in that same \
@@ -49,9 +51,9 @@ Style: warm, concise, plain language. Short paragraphs; use a list only for step
 _VOICE_STYLE = """\
 Style: this reply will be spoken aloud. One to three short sentences. No markdown, lists, \
 symbols or URLs. Say amounts naturally ("forty-five dollars"). Ask one question at a time.
-The customer's words come from speech recognition. Emails may be spoken ("alice at northpeak \
-dot example" means alice@northpeak.example) - convert them before calling tools. If a detail \
-is ambiguous, read it back and ask the customer to confirm."""
+The customer's words come from speech recognition. Emails may be spoken ("sam at example dot \
+com" means sam@example.com) - convert them before calling tools. If a detail is ambiguous, \
+read it back and ask the customer to confirm."""
 
 
 def interruption_note(heard: str) -> str:

@@ -210,6 +210,10 @@ class Agent:
                 auth=inp.auth,
                 chaos=inp.chaos,
                 clock=self._clock,
+                customer_text="\n".join(
+                    [m.message.content for m in inp.history if m.message.role == "user"]
+                    + [inp.user_text]
+                ),
             ),
             started=time.perf_counter(),
             convo=[

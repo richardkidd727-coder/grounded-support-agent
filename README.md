@@ -162,7 +162,7 @@ The agent has six tools (`apps/api/src/support_agent/tools/`):
 
 | Tool | Needs verified identity | What it does |
 |---|---|---|
-| `verify_identity` | - | Email + last 4 card digits *or* a recent invoice number; locks after 3 failures |
+| `verify_identity` | - | Email + last 4 card digits *or* a recent invoice number; locks after 3 failures in a conversation, 5 per email in 24 h |
 | `get_account_profile` | yes | Tier, account status, subscription, Enterprise contract, recent invoices |
 | `search_policies` | - | Hybrid RAG, filtered to the verified customer's tier, with a confidence band |
 | `issue_refund` | yes | Returns `approved` / `denied` / `requires_approval` |
@@ -179,6 +179,28 @@ documents state the same limits the code enforces.
 **Identity comes from the session, never from model arguments.** Which customer is verified, their
 tier and the session id live in server-side `ToolContext`. The model cannot claim to be another
 customer, widen retrieval to another tier, or name a database column.
+
+**The email has to come from the customer.** `verify_identity` accepts only an email the customer
+actually said or typed in the conversation. It compares letters and digits only, so "alice at
+north peak dot example" matches alice@northpeak.example. A refused email doesn't count as a failed
+attempt; the agent is told to ask for it.
+
+This was found live. A caller gave only Alice's card digits and *"something about Alice with
+Norsepik"*. The model sent `alice@northpeak.example` itself, which verified, and it listed her
+invoices while still asking for the email. It knew the address because the prompt's example of a
+spoken email was Alice's. The example now uses an address that isn't a customer.
+
+**Verification can't be brute-forced across conversations.** Each conversation allows 3 failed
+attempts, but that alone isn't enough: opening a new conversation would reset it, and the 4 card
+digits could be guessed. Failed attempts are also counted per sign-in email in Postgres:
+
+* 5 failures in 24 hours lock verification for that email in every conversation, even with the
+  right details. The agent then opens a security ticket for a human to verify the customer.
+* Emails with no account are counted and locked the same way, so a lock reveals nothing about
+  who is a customer. Only a hash of the email is stored.
+* A Postgres advisory lock serialises attempts on one email. A test fires 12 concurrent guesses
+  and exactly 5 are checked.
+* A successful verification clears the count, and `POST /api/demo/reset` clears all locks.
 
 **Failures are values, not exceptions.** `ToolExecutor` validates arguments against each tool's
 Pydantic schema, checks preconditions, applies timeouts, retries timeouts / 5xx / 429 with backoff
@@ -409,7 +431,30 @@ categorical set; every bar is also labelled, so color is never the only cue.
     trace step.
 
   A replay of the same conversation now gets one reply per turn, and the refund goes through
-  the policy engine to an approval ticket.
+  the policy engine to an approval ticket. A later session showed the same kind of join after a
+  space (*"like alice@... ?Okay"*); the filter now catches that too.
+
+  The same replays turned up two more problems.
+
+  **Policy questions answered from memory.** Mid-refund, *"what are the other options?"* was
+  answered from earlier turns without a search. A sharper prompt didn't hold.
+
+  * *What didn't work:* forcing the call with `tool_choice`. Groq rejects a non-compliant reply
+    only after it has streamed, and that failed turns live.
+  * *The fix:* when a message asks about rules or options on a policy topic
+    (`agent/policy_questions.py`), the orchestrator runs `search_policies` itself, before the
+    model's first call. It's recorded as a normal tool step, so grounding, citations and
+    escalation apply as usual.
+  * *Kept narrow on purpose:* a search that finds nothing opens a ticket. A test caught "can I
+    get a refund? My email is…" being treated as a policy question.
+
+  **The backup model's reasoning leaking.** When Groq's per-minute limit pushed a turn to the
+  backup model, `qwen3`, the reply showed a draft answer, `</think>`, then the answer again.
+
+  * *Why the API couldn't fix it:* the reasoning has no opening tag. `reasoning_format: hidden`
+    doesn't catch it, and `reasoning_effort: none` only makes it rarer.
+  * *The fix:* the client holds qwen's text back until the closing tag, drops everything before
+    it, and streams the rest (`ThinkStripper` in `llm/openai_compat.py`).
 
 **Abuse limits** (`protection.py`, in-memory token buckets in each API instance; Redis with the
 same interface would share them across instances). All limits answer 429 with `Retry-After`,
@@ -590,5 +635,11 @@ Known limits of the demo:
 * Orpheus TTS needs a one-time terms acceptance in the Groq console. Until then the browser's
   voice is used.
 * Rate limits are per API instance and reset when an instance is recycled.
+* Verification is a knowledge check (email + card digits or an invoice number), like most support
+  desks. The demo shows each persona's details, so anyone can act as them. In production the
+  second factor would be a one-time code emailed to the account owner.
+* The email lockout can be triggered on purpose to lock a customer out of chat verification for
+  a day. That is the usual trade-off of lockouts; the customer can still be verified by a human
+  through a ticket.
 * The observability endpoints are open, so the demo can be explored. Set `OBSERVABILITY_TOKEN` to
   close them.

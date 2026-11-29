@@ -190,6 +190,22 @@ async def test_demo_reset_clears_lockouts(crm: Database, tools: ToolExecutor) ->
     assert output(await guess(tools, make_ctx(crm, "after-reset"), ALICE_RIGHT))["verified"]
 
 
+async def test_an_email_the_customer_never_gave_is_refused(
+    crm: Database, tools: ToolExecutor
+) -> None:
+    ctx = make_ctx(crm)
+    ctx.customer_text = "it was something about Alice with Norsepik. Four digits 4242."
+    refused = await guess(tools, ctx, ALICE_RIGHT)  # the right email, but guessed by the model
+    assert refused.error and refused.error.kind is ErrorKind.INVALID_ARGUMENTS
+    assert "ask the customer" in refused.error.message
+    assert ctx.auth.customer_id is None and ctx.auth.failed_attempts == 0  # not an attempt
+    async with crm.engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM verification_failures")) == 0
+
+    ctx.customer_text += "\nOkay it's alice at sign north peak dot example"
+    assert output(await guess(tools, ctx, ALICE_RIGHT))["verified"]
+
+
 @pytest.mark.parametrize(
     "args",
     [
