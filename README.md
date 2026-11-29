@@ -399,9 +399,21 @@ categorical set; every bar is also labelled, so color is never the only cue.
   append a correction with the real id. The reply has already streamed, so it is corrected
   rather than silently rewritten.
 
+  The live demo found another. `gpt-oss` sometimes writes a second message after its reply,
+  answering its own question (*"Which invoice?Sure thing, just the invoice ID…"*). The provider
+  joins messages with nothing in between. The joined text went into the history, the model
+  copied the pattern, and by the sixth turn one reply held about fifteen variations. Two fixes:
+  * the prompt says to stop after asking a question;
+  * `agent/reply_filter.py` streams only the first message, cutting where a sentence end runs
+    straight into a capital. The history keeps only what was shown, and the cut is flagged on the
+    trace step.
+
+  A replay of the same conversation now gets one reply per turn, and the refund goes through
+  the policy engine to an approval ticket.
+
 **Abuse limits** (`protection.py`, in-memory token buckets in each API instance; Redis with the
-same interface would share them across instances). All limits answer 429 with `Retry-After`, which the UI shows as a
-countdown:
+same interface would share them across instances). All limits answer 429 with `Retry-After`,
+which the UI shows as a countdown:
 
 | Limit | Default |
 |---|---|
