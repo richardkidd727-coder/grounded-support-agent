@@ -205,6 +205,12 @@ This was found live, three times.
   that nobody said. The check failed and used up one of the real customer's attempts. With the
   per-email lockout, invented details could have locked a real customer out.
 
+**One conversation, one account.** Once verified, a conversation stays with that customer:
+verifying a different account is refused, and the agent asks the customer to start a new
+conversation for it. This was found live: verified as Carla, the agent verified "another user"
+(Frank) in the same conversation, so its next actions, refunds included, would have applied to
+Frank's account.
+
 **Verification can't be brute-forced across conversations.** Each conversation allows 3 failed
 attempts, but that alone isn't enough: opening a new conversation would reset it, and the 4 card
 digits could be guessed. Failed attempts are also counted per sign-in email in Postgres:
@@ -435,6 +441,18 @@ categorical set; every bar is also labelled, so color is never the only cue.
   produced makes the orchestrator open a real ticket (visible as an `output_guard` step) and
   append a correction with the real id. The reply has already streamed, so it is corrected
   rather than silently rewritten.
+
+  Two more cases were found live:
+  * *A false correction.* "The refund request for invoice INV-2026-10107" was read as a claimed
+    reference, and the customer's real invoice was "corrected" as invented. Now any id that
+    appears in the conversation counts as known, and invoice numbers are never treated as
+    references.
+  * *A promise with no number.* "I'll open an escalation ticket so our team can locate the
+    invoice" came with no tool call. A reply that promises a ticket, or claims one when none
+    exists in the conversation, now gets the ticket opened in code, with its number.
+
+  Checked against all 152 turns stored in production, the promise check fires on exactly 3
+  replies, each of which promised or claimed a ticket that was never opened.
 
   The live demo found another. `gpt-oss` sometimes writes a second message after its reply,
   answering its own question (*"Which invoice?Sure thing, just the invoice ID…"*). The provider

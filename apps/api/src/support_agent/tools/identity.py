@@ -123,6 +123,25 @@ class VerifyIdentity(Tool[VerifyIdentityInput, VerifyIdentityOutput]):
 
     async def run(self, args: VerifyIdentityInput, ctx: ToolContext) -> VerifyIdentityOutput:
         auth = ctx.auth
+        if auth.customer_id is not None:
+            # One conversation, one account. Seen live: verified as Carla, the customer asked
+            # about "another user" and the agent verified Frank in the same conversation, so its
+            # next actions - refunds included - silently applied to a different account.
+            async with ctx.deps.db.engine.connect() as conn:
+                current = await repo.get_customer(conn, auth.customer_id)
+            if current is not None and current.email == args.email.strip().lower():
+                return VerifyIdentityOutput(
+                    verified=True,
+                    customer_name=current.name,
+                    attempts_remaining=MAX_VERIFICATION_ATTEMPTS - auth.failed_attempts,
+                    message=f"Already verified as {current.name}.",
+                )
+            raise ToolError(
+                ErrorKind.INVALID_ARGUMENTS,
+                f"This conversation is verified as {auth.customer_name}, and one conversation "
+                "handles one account. Ask the customer to start a new conversation to get help "
+                "with another account.",
+            )
         if auth.failed_attempts >= MAX_VERIFICATION_ATTEMPTS:
             raise ToolError(
                 ErrorKind.VERIFICATION_LOCKED,

@@ -18,6 +18,7 @@ Guarantees:
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -28,7 +29,7 @@ from typing import Any, Literal
 from support_agent.agent.context import StoredMessage, window
 from support_agent.agent.courtesy import courtesy_reply, is_courtesy
 from support_agent.agent.grounding import GroundingJudge, GroundingVerdict
-from support_agent.agent.output_guard import invented_references
+from support_agent.agent.output_guard import invented_references, promises_a_ticket
 from support_agent.agent.policy_questions import needs_policy_search
 from support_agent.agent.presentation import completed_action, preview, redact_args, summarize
 from support_agent.agent.prompts import interruption_note, system_prompt
@@ -69,6 +70,7 @@ from support_agent.tools.chaos import ChaosPlan
 from support_agent.tools.executor import ToolErrorInfo, ToolExecutor, ToolOutcome
 
 log = get_logger("agent")
+_OUR_TICKET = re.compile(r"\bTCK-\d+")  # a ticket id we issued, in any message
 
 Sink = Callable[[AgentEvent], Awaitable[None]]
 Outcome = Literal["answered", "escalated", "degraded"]
@@ -562,6 +564,11 @@ class Agent:
         evidence = [m.content for m in turn.convo[:-1]]  # tools, history, what the customer said
         invented = invented_references(reply, evidence)
         if not invented:
+            ticket_seen_before = any(_OUR_TICKET.search(text) for text in evidence)
+            if turn.ticket is None and promises_a_ticket(
+                reply, ticket_seen_before=ticket_seen_before
+            ):
+                await self._keep_ticket_promise(turn)
             return
         log.warning("invented_reference", refs=invented, session_id=turn.inp.session_id)
         if turn.ticket is None:
@@ -592,6 +599,27 @@ class Agent:
             f"{turn.ticket['ticket_id']} - expect a reply "
             f"{turn.ticket['expected_first_response']}.",
         )
+
+    async def _keep_ticket_promise(self, turn: _Turn) -> None:
+        """The reply promised a ticket but no tool opened one: open it, and give its number."""
+        log.warning("ticket_promised_without_tool", session_id=turn.inp.session_id)
+        await self._execute(
+            turn,
+            "create_escalation_ticket",
+            {
+                "summary": f"Agent promised a ticket. Customer: {turn.inp.user_text}"[:1000],
+                "category": "other",
+                "priority": "normal",
+                "attempted_steps": ["Reply promised a ticket without opening one"],
+            },
+            triggered_by="output_guard",
+        )
+        if turn.ticket is not None:
+            await self._say(
+                turn,
+                f"Your ticket number is {turn.ticket['ticket_id']} - expect a reply "
+                f"{turn.ticket['expected_first_response']}.",
+            )
 
     async def _escalate_ungrounded(self, turn: _Turn, query: str, reasons: list[str]) -> None:
         """The low-confidence path, enforced in code rather than left to the model.

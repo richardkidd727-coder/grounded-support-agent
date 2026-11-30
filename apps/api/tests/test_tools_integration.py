@@ -190,6 +190,19 @@ async def test_demo_reset_clears_lockouts(crm: Database, tools: ToolExecutor) ->
     assert output(await guess(tools, make_ctx(crm, "after-reset"), ALICE_RIGHT))["verified"]
 
 
+async def test_a_verified_conversation_stays_with_its_account(
+    crm: Database, tools: ToolExecutor
+) -> None:
+    ctx = await verified(crm, tools, "alice@northpeak.example", card_last4="4242")
+    # production: verified as one customer, the agent then verified "another user"
+    other = await guess(tools, ctx, {"email": "bob@chenlabs.example", "card_last4": "1881"})
+    assert other.error and other.error.kind is ErrorKind.INVALID_ARGUMENTS
+    assert "new conversation" in other.error.message
+    assert ctx.auth.customer_id == "cus_alice" and ctx.auth.failed_attempts == 0
+    again = output(await guess(tools, ctx, ALICE_RIGHT))  # the same account again is fine
+    assert again["verified"] and ctx.auth.customer_id == "cus_alice"
+
+
 async def test_card_digits_the_customer_never_gave_are_refused(
     crm: Database, tools: ToolExecutor
 ) -> None:
