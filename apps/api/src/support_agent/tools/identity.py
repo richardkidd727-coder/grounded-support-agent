@@ -22,24 +22,54 @@ INVOICE_ID_PATTERN = r"(?i)^INV-\d{4}-\d{5}$"
 _DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2212"), "-")
 
 
-# Words that stand for symbols when an email is spoken: "bob at sign chen labs dot example".
-_SPOKEN_SYMBOLS = re.compile(r"\b(?:at sign|at|sign|dot|underscore|dash|hyphen)\b")
-
-
 def _letters_and_digits(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+_DIGIT_WORDS = {
+    word: str(i)
+    for i, word in enumerate(
+        ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+    )
+}
+
+
+def number_was_given(number: str, customer_text: str) -> bool:
+    """Did the customer say this number (card digits, invoice digits)? Spoken digit words count
+    ("four two four two"), and spaces or dashes between digits are ignored ("INV 2026 10107")."""
+    text = re.sub(
+        r"\b(zero|one|two|three|four|five|six|seven|eight|nine)\b",
+        lambda m: _DIGIT_WORDS[m[1].lower()],
+        customer_text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"(?<=\d)[\s-]+(?=\d)", "", text)
+    return re.search(rf"(?<!\d){re.escape(number)}(?!\d)", text) is not None
+
+
 def email_was_given(email: str, customer_text: str) -> bool:
-    """Did the customer actually say or type this email? Compares letters and digits only, so
-    "alice at north peak dot example" matches alice@northpeak.example but "something about
-    Alice with Norsepik" does not."""
-    said = _letters_and_digits(_SPOKEN_SYMBOLS.sub(" ", customer_text.lower()))
-    return _letters_and_digits(email) in said
+    """Did the customer say every part of this email (name, domain, ending)?
+
+    Part by part, not as one phrase: people dictate an email in pieces and correct themselves
+    ("Carla with C like circle", then "Lumen Health, that example"), and speech recognition
+    garbles the joining words ("add sign"). Letters and digits only, so "Lumen Health" matches
+    lumenhealth. But "something about Alice with Norsepik" never says northpeak or example.
+    """
+    said = _letters_and_digits(customer_text)
+    parts = [p for p in re.split(r"[^a-z0-9]+", email.lower()) if p]
+    return bool(parts) and all(part in said for part in parts)
+
+
+# Speech recognition drops or replaces the dashes: "INV202610107", "INV 2026 10107".
+_LOOSE_INVOICE_ID = re.compile(r"(?i)^\s*INV[\s-]*(\d{4})[\s-]*(\d{5})\s*$")
 
 
 def normalize_invoice_id(value: Any) -> Any:
-    return value.translate(_DASHES).strip().upper() if isinstance(value, str) else value
+    if not isinstance(value, str):
+        return value
+    value = value.translate(_DASHES)
+    loose = _LOOSE_INVOICE_ID.match(value)
+    return f"INV-{loose[1]}-{loose[2]}" if loose else value.strip().upper()
 
 
 InvoiceId = Annotated[
@@ -93,6 +123,25 @@ class VerifyIdentity(Tool[VerifyIdentityInput, VerifyIdentityOutput]):
 
     async def run(self, args: VerifyIdentityInput, ctx: ToolContext) -> VerifyIdentityOutput:
         auth = ctx.auth
+        if auth.customer_id is not None:
+            # One conversation, one account. Seen live: verified as Carla, the customer asked
+            # about "another user" and the agent verified Frank in the same conversation, so its
+            # next actions - refunds included - silently applied to a different account.
+            async with ctx.deps.db.engine.connect() as conn:
+                current = await repo.get_customer(conn, auth.customer_id)
+            if current is not None and current.email == args.email.strip().lower():
+                return VerifyIdentityOutput(
+                    verified=True,
+                    customer_name=current.name,
+                    attempts_remaining=MAX_VERIFICATION_ATTEMPTS - auth.failed_attempts,
+                    message=f"Already verified as {current.name}.",
+                )
+            raise ToolError(
+                ErrorKind.INVALID_ARGUMENTS,
+                f"This conversation is verified as {auth.customer_name}, and one conversation "
+                "handles one account. Ask the customer to start a new conversation to get help "
+                "with another account.",
+            )
         if auth.failed_attempts >= MAX_VERIFICATION_ATTEMPTS:
             raise ToolError(
                 ErrorKind.VERIFICATION_LOCKED,
@@ -100,15 +149,29 @@ class VerifyIdentity(Tool[VerifyIdentityInput, VerifyIdentityOutput]):
                 "Do not try again. Create an escalation ticket with category security.",
             )
 
-        if ctx.customer_text is not None and not email_was_given(args.email, ctx.customer_text):
+        if ctx.customer_text is not None:
+            # Every detail has to come from the customer; a refusal is not a failed attempt.
             # Seen live: from "something about Alice with Norsepik" plus her card digits, the
-            # model filled in alice@northpeak.example itself, and that verified. The email is
-            # half of the secret; it has to come from the customer. Not a failed attempt.
-            raise ToolError(
-                ErrorKind.INVALID_ARGUMENTS,
-                "The customer has not said this email address. Do not guess, complete or "
-                "correct an email: ask the customer for their full sign-in email.",
-            )
+            # model filled in alice@northpeak.example itself, and that verified. And with only
+            # an invoice number given, the model sent card digits "1234" that nobody said,
+            # spending one of the real customer's attempts.
+            said = ctx.customer_text
+            if not email_was_given(args.email, said):
+                raise ToolError(
+                    ErrorKind.INVALID_ARGUMENTS,
+                    "The customer has not said this email address. Do not guess, complete or "
+                    "correct an email: ask the customer for their full sign-in email.",
+                )
+            for detail, digits in (
+                ("card digits", args.card_last4),
+                ("invoice number", re.sub(r"\D", "", args.invoice_id or "") or None),
+            ):
+                if digits is not None and not number_was_given(digits, said):
+                    raise ToolError(
+                        ErrorKind.INVALID_ARGUMENTS,
+                        f"The customer has not given these {detail}. Never make up a "
+                        f"verification detail: use only what the customer said, or ask them.",
+                    )
         now = ctx.clock()
         key = repo.email_key(args.email)
         async with ctx.deps.db.engine.begin() as conn:
