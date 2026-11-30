@@ -26,6 +26,27 @@ def _letters_and_digits(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+_DIGIT_WORDS = {
+    word: str(i)
+    for i, word in enumerate(
+        ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+    )
+}
+
+
+def number_was_given(number: str, customer_text: str) -> bool:
+    """Did the customer say this number (card digits, invoice digits)? Spoken digit words count
+    ("four two four two"), and spaces or dashes between digits are ignored ("INV 2026 10107")."""
+    text = re.sub(
+        r"\b(zero|one|two|three|four|five|six|seven|eight|nine)\b",
+        lambda m: _DIGIT_WORDS[m[1].lower()],
+        customer_text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"(?<=\d)[\s-]+(?=\d)", "", text)
+    return re.search(rf"(?<!\d){re.escape(number)}(?!\d)", text) is not None
+
+
 def email_was_given(email: str, customer_text: str) -> bool:
     """Did the customer say every part of this email (name, domain, ending)?
 
@@ -109,15 +130,29 @@ class VerifyIdentity(Tool[VerifyIdentityInput, VerifyIdentityOutput]):
                 "Do not try again. Create an escalation ticket with category security.",
             )
 
-        if ctx.customer_text is not None and not email_was_given(args.email, ctx.customer_text):
+        if ctx.customer_text is not None:
+            # Every detail has to come from the customer; a refusal is not a failed attempt.
             # Seen live: from "something about Alice with Norsepik" plus her card digits, the
-            # model filled in alice@northpeak.example itself, and that verified. The email is
-            # half of the secret; it has to come from the customer. Not a failed attempt.
-            raise ToolError(
-                ErrorKind.INVALID_ARGUMENTS,
-                "The customer has not said this email address. Do not guess, complete or "
-                "correct an email: ask the customer for their full sign-in email.",
-            )
+            # model filled in alice@northpeak.example itself, and that verified. And with only
+            # an invoice number given, the model sent card digits "1234" that nobody said,
+            # spending one of the real customer's attempts.
+            said = ctx.customer_text
+            if not email_was_given(args.email, said):
+                raise ToolError(
+                    ErrorKind.INVALID_ARGUMENTS,
+                    "The customer has not said this email address. Do not guess, complete or "
+                    "correct an email: ask the customer for their full sign-in email.",
+                )
+            for detail, digits in (
+                ("card digits", args.card_last4),
+                ("invoice number", re.sub(r"\D", "", args.invoice_id or "") or None),
+            ):
+                if digits is not None and not number_was_given(digits, said):
+                    raise ToolError(
+                        ErrorKind.INVALID_ARGUMENTS,
+                        f"The customer has not given these {detail}. Never make up a "
+                        f"verification detail: use only what the customer said, or ask them.",
+                    )
         now = ctx.clock()
         key = repo.email_key(args.email)
         async with ctx.deps.db.engine.begin() as conn:

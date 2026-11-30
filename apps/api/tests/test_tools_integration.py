@@ -190,6 +190,18 @@ async def test_demo_reset_clears_lockouts(crm: Database, tools: ToolExecutor) ->
     assert output(await guess(tools, make_ctx(crm, "after-reset"), ALICE_RIGHT))["verified"]
 
 
+async def test_card_digits_the_customer_never_gave_are_refused(
+    crm: Database, tools: ToolExecutor
+) -> None:
+    ctx = make_ctx(crm)
+    ctx.customer_text = "alice at northpeak dot example, and the invoice is INV-2026-10231"
+    made_up = await guess(tools, ctx, {"email": "alice@northpeak.example", "card_last4": "1234"})
+    assert made_up.error and made_up.error.kind is ErrorKind.INVALID_ARGUMENTS
+    assert ctx.auth.failed_attempts == 0  # the real customer's attempts are not spent
+    async with crm.engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM verification_failures")) == 0
+
+
 async def test_an_email_the_customer_never_gave_is_refused(
     crm: Database, tools: ToolExecutor
 ) -> None:

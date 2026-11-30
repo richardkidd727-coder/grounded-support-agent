@@ -180,13 +180,17 @@ documents state the same limits the code enforces.
 tier and the session id live in server-side `ToolContext`. The model cannot claim to be another
 customer, widen retrieval to another tier, or name a database column.
 
-**The email has to come from the customer.** `verify_identity` accepts an email only if the
-customer said every part of it (name, domain, ending) somewhere in the conversation. Only letters
-and digits are compared, so "carla add sign lumen health dot example" matches
-carla@lumenhealth.example. A refused email doesn't count as a failed attempt; the agent is told to
-ask for it.
+**Verification details have to come from the customer.** `verify_identity` accepts:
 
-This was found live, twice.
+* an email only if the customer said every part of it (name, domain, ending) somewhere in the
+  conversation. Only letters and digits are compared, so "carla add sign lumen health dot
+  example" matches carla@lumenhealth.example;
+* card digits or an invoice number only if the customer said that number. Spoken digits ("four
+  two four two") count, and spaces or dashes in between are ignored.
+
+A refused detail doesn't count as a failed attempt; the agent is told to ask for it.
+
+This was found live, three times.
 
 * *A guessed email verified.* A caller gave only Alice's card digits and *"something about Alice
   with Norsepik"*. The model sent `alice@northpeak.example` itself, which verified, and it listed
@@ -197,6 +201,9 @@ This was found live, twice.
   example"), and whose "at sign" was heard as "add sign", was refused three times. Checking part
   by part fixed it. In a replay the guard still refused `carla.diaz@example.com`, which the backup
   model made up ("com" was never said).
+* *Made-up card digits.* A caller gave an invoice number, and the model sent card digits `1234`
+  that nobody said. The check failed and used up one of the real customer's attempts. With the
+  per-email lockout, invented details could have locked a real customer out.
 
 **Verification can't be brute-forced across conversations.** Each conversation allows 3 failed
 attempts, but that alone isn't enough: opening a new conversation would reset it, and the 4 card
@@ -439,8 +446,17 @@ categorical set; every bar is also labelled, so color is never the only cue.
     trace step.
 
   A replay of the same conversation now gets one reply per turn, and the refund goes through
-  the policy engine to an approval ticket. A later session showed the same kind of join after a
-  space (*"like alice@... ?Okay"*); the filter now catches that too.
+  the policy engine to an approval ticket. Later sessions showed the same kind of join after a
+  space (*"like alice@... ?Okay"*) and after a bracket (*"etc.)?Sure"*). The rule was
+  generalised and checked against every agent reply stored in production: it cuts the 5 joined
+  ones and nothing else.
+
+  A related contradiction: one model step asked *"Could you please state the full email
+  address?"* and, in the same step, verified the customer with the email they had already given.
+  The question was moot before anyone saw it. Text is now released a sentence at a time, and a
+  question from a step that also calls a tool is withheld (`HoldQuestions`, flagged on the trace
+  step). Speech recognition also drops the dashes in invoice numbers (`INV202610107`); they are
+  restored instead of rejected.
 
   The same replays turned up two more problems.
 

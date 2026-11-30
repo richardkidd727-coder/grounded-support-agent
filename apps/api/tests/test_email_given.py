@@ -2,7 +2,7 @@
 
 import pytest
 
-from support_agent.tools.identity import email_was_given, normalize_invoice_id
+from support_agent.tools.identity import email_was_given, normalize_invoice_id, number_was_given
 
 
 @pytest.mark.parametrize(
@@ -52,3 +52,26 @@ def test_names_and_hints_are_not_an_email(said: str) -> None:
 )
 def test_invoice_numbers_without_dashes_are_understood(spoken: str) -> None:
     assert normalize_invoice_id(spoken) == "INV-2026-10107"
+
+
+# production: only the invoice was given, and the model sent card digits "1234" itself
+CARLA_SAID = (
+    "Yes, it's gonna be Carla Edson Loan Health, that example. And for the invoice number, "
+    "it's gonna be INV-2026-10107. No, it's gonna be Carla. at sign lumenhealth.example"
+)
+
+
+@pytest.mark.parametrize(
+    ("number", "said", "given"),
+    [
+        ("1234", CARLA_SAID, False),  # made up by the model
+        ("202610107", CARLA_SAID, True),  # the invoice digits
+        ("4242", "card ending four two four two", True),
+        ("4242", "My card ends in 4242.", True),
+        ("1881", "It was 1881. bob at sign chenlabs.example", True),
+        ("1234", "the invoice is INV-2026-11234", False),  # not a number of its own
+        ("202610107", "INV 2026 10107", True),
+    ],
+)
+def test_verification_numbers_must_have_been_given(number: str, said: str, given: bool) -> None:
+    assert number_was_given(number, said) is given
