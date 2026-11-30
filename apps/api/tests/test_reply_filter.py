@@ -94,3 +94,47 @@ def test_every_join_form_seen_live_is_cut(text: str, kept: str) -> None:
     for chunks in [[text], *every_split(text)]:
         shown, f = stream(chunks)
         assert shown == kept and f.cut
+
+
+# --- questions from a step that also calls a tool -------------------------------------------
+
+from support_agent.agent.reply_filter import HoldQuestions  # noqa: E402
+
+# From production: the model asked for the email and verified with it in the same step.
+ASK_AND_ACT = "Got it. Could you please state the full email address you use for your account?"
+
+
+def hold(chunks: list[str], *, called_tools: bool) -> tuple[str, HoldQuestions]:
+    h = HoldQuestions()
+    shown = "".join(h.feed(c) for c in chunks) + h.flush(called_tools=called_tools)
+    return shown, h
+
+
+@pytest.mark.parametrize("chunks", [[ASK_AND_ACT], *every_split(ASK_AND_ACT)])
+def test_a_question_is_withheld_when_the_step_calls_a_tool(chunks: list[str]) -> None:
+    shown, h = hold(chunks, called_tools=True)
+    assert shown == "Got it. " and h.dropped
+
+
+@pytest.mark.parametrize("chunks", [[ASK_AND_ACT], *every_split(ASK_AND_ACT)])
+def test_a_question_is_shown_when_the_step_only_asks(chunks: list[str]) -> None:
+    shown, h = hold(chunks, called_tools=False)
+    assert shown == ASK_AND_ACT and not h.dropped
+
+
+def test_text_is_released_a_sentence_at_a_time() -> None:
+    h = HoldQuestions()
+    assert h.feed("Thanks, Bob. Your refund") == "Thanks, Bob. "
+    assert h.feed(" is on its way.\n\nAnything") == "Your refund is on its way.\n\n"
+    assert h.flush(called_tools=False) == "Anything"
+
+
+def test_statements_before_a_tool_call_are_kept() -> None:
+    shown, h = hold(["Let me check that for you."], called_tools=True)
+    assert shown == "Let me check that for you." and not h.dropped
+
+
+def test_everything_after_a_question_waits_for_the_end_of_the_step() -> None:
+    h = HoldQuestions()
+    assert h.feed("Is that right? I'll process it now. ") == ""
+    assert h.flush(called_tools=True) == "" and h.dropped

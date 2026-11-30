@@ -32,7 +32,7 @@ from support_agent.agent.output_guard import invented_references
 from support_agent.agent.policy_questions import needs_policy_search
 from support_agent.agent.presentation import completed_action, preview, redact_args, summarize
 from support_agent.agent.prompts import interruption_note, system_prompt
-from support_agent.agent.reply_filter import FirstMessageOnly
+from support_agent.agent.reply_filter import FirstMessageOnly, HoldQuestions
 from support_agent.config import Settings
 from support_agent.events.schema import (
     AgentEvent,
@@ -350,6 +350,8 @@ class Agent:
         )
         needs_separator = bool("".join(turn.visible).strip())
         reply = FirstMessageOnly()  # drops extra messages the model appends (see reply_filter)
+        hold = HoldQuestions()  # withholds a question from a step that calls a tool
+        shown: list[str] = []
 
         async def show(text: str) -> None:
             nonlocal needs_separator
@@ -358,13 +360,14 @@ class Agent:
             if needs_separator:
                 await self._token(turn, "\n\n")
                 needs_separator = False
+            shown.append(text)
             await self._token(turn, text)
 
         result: LlmResult | None = None
         try:
             async for item in self._llm.stream(request, fault=fault):
                 if isinstance(item, TextDelta):
-                    await show(reply.feed(item.text))
+                    await show(hold.feed(reply.feed(item.text)))
                 elif isinstance(item, AttemptFailed):
                     err = item.error
                     await turn.emit(
@@ -389,7 +392,8 @@ class Agent:
                     result = item
             if result is None:
                 raise LlmError(LlmErrorKind.UNAVAILABLE, "stream ended without a result")
-            await show(reply.flush())
+            await show(hold.feed(reply.flush()))
+            await show(hold.flush(called_tools=bool(result.tool_calls)))
         except LlmError as exc:
             await turn.emit(
                 StepCompleted,
@@ -402,14 +406,17 @@ class Agent:
             )
             raise
 
-        if reply.cut:
+        if reply.cut or hold.dropped:
+            visible = "".join(shown)
             log.warning(
-                "extra_messages_dropped",
+                "model_text_trimmed",
                 session_id=turn.inp.session_id,
-                kept_chars=len(reply.text),
-                dropped_chars=len(result.text) - len(reply.text),
+                extra_messages=reply.cut,
+                question_withheld=hold.dropped,
+                kept_chars=len(visible),
+                dropped_chars=len(result.text) - len(visible),
             )
-            result = replace(result, text=reply.text)  # history keeps only what was shown
+            result = replace(result, text=visible)  # history keeps only what was shown
         turn.llm_calls.append(self._usage(result, "agent"))
         tools = [c.name for c in result.tool_calls]
         await turn.emit(
@@ -429,6 +436,7 @@ class Agent:
                 "tool_calls": tools,
                 "latency_ms": result.latency_ms,
                 **({"extra_messages_dropped": True} if reply.cut else {}),
+                **({"question_withheld": True} if hold.dropped else {}),
             },
         )
         return result

@@ -47,7 +47,7 @@ requests that have nothing to do with Driftwood.
 - Write one reply per turn and stop. After asking a question, end your reply and wait for the \
 customer; never answer it for them or add a second reply.
 - Never say you are verifying, checking or doing something unless you call that tool in the \
-same reply.
+same reply. Either ask a question or call a tool in a reply, not both.
 """
 
 _CHAT_STYLE = """\

@@ -39,8 +39,16 @@ def email_was_given(email: str, customer_text: str) -> bool:
     return bool(parts) and all(part in said for part in parts)
 
 
+# Speech recognition drops or replaces the dashes: "INV202610107", "INV 2026 10107".
+_LOOSE_INVOICE_ID = re.compile(r"(?i)^\s*INV[\s-]*(\d{4})[\s-]*(\d{5})\s*$")
+
+
 def normalize_invoice_id(value: Any) -> Any:
-    return value.translate(_DASHES).strip().upper() if isinstance(value, str) else value
+    if not isinstance(value, str):
+        return value
+    value = value.translate(_DASHES)
+    loose = _LOOSE_INVOICE_ID.match(value)
+    return f"INV-{loose[1]}-{loose[2]}" if loose else value.strip().upper()
 
 
 InvoiceId = Annotated[

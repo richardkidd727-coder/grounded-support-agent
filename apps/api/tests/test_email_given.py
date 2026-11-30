@@ -2,7 +2,7 @@
 
 import pytest
 
-from support_agent.tools.identity import email_was_given
+from support_agent.tools.identity import email_was_given, normalize_invoice_id
 
 
 @pytest.mark.parametrize(
@@ -43,3 +43,12 @@ def test_emails_the_customer_said(email: str, said: str) -> None:
 )
 def test_names_and_hints_are_not_an_email(said: str) -> None:
     assert not email_was_given("alice@northpeak.example", said)
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    # non-breaking hyphens on purpose: models typeset ids that way and customers paste them back
+    ["INV202610107", "inv 2026 10107", "INV-2026-10107", "INV‑2026‑10107", " INV 2026-10107 "],  # noqa: RUF001
+)
+def test_invoice_numbers_without_dashes_are_understood(spoken: str) -> None:
+    assert normalize_invoice_id(spoken) == "INV-2026-10107"
